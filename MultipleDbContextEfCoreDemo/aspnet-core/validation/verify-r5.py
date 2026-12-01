@@ -1,0 +1,292 @@
+"""还原并运行公开 R5 双库样例，保存脱敏验收回执。"""
+
+import argparse
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+
+from verify_packages import SOURCE, verify_graphs, verify_loaded
+
+HERE = Path(__file__).resolve().parent
+SAMPLE = HERE.parent
+MIGRATOR = "MultipleDbContextEfCoreDemo.Migrator"
+PROBE = "Probe"
+SDK = "10.0.404"
+IMAGE = ("mcr.microsoft.com/mssql/server@sha256:"
+         "0ec7739e1c5ec2f57861facbe1f2b74f1d3e147c7c97edf91eeea920c5944d9c")
+MANIFEST = ("https://github.com/dusdong/du.aspnetboilerplate/releases/download/"
+            "v10.5.2/R5-PACKAGE-CHECKSUMS.json")
+
+
+def check(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def capture_inputs(run, capture):
+    capture("samples-head", ["git", "-C", str(SAMPLE), "rev-parse", "HEAD"])
+    capture("samples-diff", ["git", "-C", str(SAMPLE), "diff", "--binary", "HEAD", "--", "."])
+    for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "snapshot.sql",
+                 "verify-r5.py", "verify_packages.py",
+                 "../src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/EntityFrameworkCore/SampleConnectionStringResolver.cs"):
+        path = (HERE / name).resolve()
+        dest = run / "candidate-files" / path.relative_to(SAMPLE)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest)
+    inputs = {str(path.relative_to(run / "candidate-files")): sha256(path.read_bytes()).hexdigest()
+              for path in (run / "candidate-files").rglob("*") if path.is_file()}
+    (run / "candidate-files-sha256.json").write_text(json.dumps(inputs, indent=2) + "\n")
+
+
+def verify_database(lines, migrations, kind, inserted):
+    database_rows = [line.split("|")[1:] for line in lines if line.startswith("MIGRATION|")]
+    check(database_rows == [[item, "10.0.15"] for item in migrations],
+          f"{kind} 的迁移 ID 或版本与预期不符。")
+    table, other = ("PERSONS", "COURSES") if kind == "Default" else ("COURSES", "PERSONS")
+    own, marker = table[:-1], inserted[1] if inserted else None
+    check(f"TABLE|dbo.{table.title()}" in lines and f"TABLE|dbo.{other.title()}" not in lines,
+          f"{kind} 的业务表归属不符。")
+    check(sum(line.startswith(f"{other}_ABSENT|208|") for line in lines) == 1,
+          f"{kind} 的反向业务表查询没有返回 SQL 208。")
+    check([line for line in lines if line.startswith(own + "|")] ==
+          ([f"{own}|{inserted[0]}|{marker}"] if inserted else []), f"{kind} 的业务行不符。")
+    check(f"{table}_COUNT|{int(inserted is not None)}" in lines, f"{kind} 的业务行数不符。")
+    if kind == "Second":
+        tables = [row for row in lines if row.startswith("TABLE|")]
+        check(len(tables) == 2 and set(tables) == {"TABLE|dbo.Courses", "TABLE|dbo.__EFMigrationsHistory"},
+              "Second 只应包含 Courses 和迁移历史。")
+        return
+    expected_seed = {
+        "TENANT|": ["1|Default|Default|1|1|0|shared"],
+        "EDITION|": ["1|Standard|Standard"],
+        "USER|": ["1|HOST|admin|1|0", "2|1|admin|1|0"],
+        "ROLE|": ["1|HOST|Admin|1|1|0", "2|1|Admin|0|1|0"],
+        "USER_ROLE|": ["1|HOST|1|admin|1|Admin", "2|1|2|admin|2|Admin"],
+        "PERMISSION_COUNT|": ["HOST|4", "1|3"],
+    }
+    for prefix, values in expected_seed.items():
+        observed = [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
+        check(observed == values, f"Default 的 {prefix} 种子身份、归属或计数不同。")
+
+
+    permission_rows = [line.removeprefix("PERMISSION|").rsplit("|", 1)
+                       for line in lines if line.startswith("PERMISSION|")]
+    common_permissions = ("Pages.Roles", "Pages.Users", "Pages.Users.Activation")
+    expected_permissions = [
+        f"{tenant}|RolePermissionSetting|{role}|NONE|{name}|1"
+        for tenant, role, names in (("HOST", 1, ("Pages.Roles", "Pages.Tenants", *common_permissions[1:])),
+                                    ("1", 2, common_permissions))
+        for name in names
+    ]
+    check([value for value, _ in permission_rows] == expected_permissions,
+          "Default 的权限键、角色或用户归属、授权状态不同。")
+    permission_ids = [int(id_) for _, id_ in permission_rows]
+    check(all(id_ > 0 for id_ in permission_ids) and len(set(permission_ids)) == len(permission_ids),
+          "Default 的种子权限记录 ID 无效。")
+
+
+def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
+    name = "r5-dbcontext-target-" + suffix.lower().replace("_", "-")
+    databases = {kind: f"R5DbTarget_{kind}_{suffix}" for kind in ("Default", "Second")}
+    marker = "r5-target-" + suffix
+    password = "R5!" + secrets.token_urlsafe(32)
+    env["MSSQL_SA_PASSWORD"] = password
+    env["DBCONTEXT_SAMPLE_MARKER"] = marker
+    (run / "inputs.json").write_text(json.dumps(
+        {"databases": databases, "marker": marker, "container": name, "image": IMAGE}, indent=2) + "\n")
+    sqlcmd = ["docker", "exec", "-i", name, "sh", "-c",
+              'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd '
+              '-S localhost -U sa -C -b -h -1 -W -l 3 -d "$1"', "_"]
+    snapshot_sql = (HERE / "snapshot.sql").read_text()
+    (run / "snapshot.sql").write_text(snapshot_sql)
+
+    def snapshot(stage):
+        snapshots = {}
+        for kind, database in databases.items():
+            _, output = capture(f"{stage}-{kind}", [*sqlcmd, database], data=snapshot_sql,
+                                input_label="snapshot.sql")
+            lines = output.splitlines()
+            check(f"DATABASE|{database}" in lines, f"{stage} 查询了意外的数据库。")
+            snapshots[kind] = lines
+        return snapshots
+
+    def run_entry(label, entry, *args):
+        output = artifacts / "bin" / entry / "release"
+        observer = artifacts / "bin" / PROBE / "release" / f"{PROBE}.dll"
+        local_env = {
+            "DOTNET_STARTUP_HOOKS": str(observer),
+            "DBCONTEXT_SAMPLE_ASSEMBLIES": str(run / f"{label}-assemblies.json"),
+            "DOTNET_HOST_TRACE": "1",
+            "DOTNET_HOST_TRACEFILE": str(run / f"{label}-host.log"),
+        }
+        return capture(label, [dotnet, f"{entry}.dll", *args], cwd=output, extra_env=local_env, expected=None)
+
+    migrations = SAMPLE / "src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/Migrations"
+    migration_ids = {}
+    for kind, folder, count in (("Default", migrations, 29),
+                                ("Second", migrations / "MultipleDbContextEfCoreDemoSecondDb", 1)):
+        ids = [re.search(r'\[Migration\("([^"]+)"\)\]', path.read_text()).group(1)
+               for path in sorted(folder.glob("*.Designer.cs"))]
+        check(len(set(ids)) == len(ids) == count, f"{kind} 源码迁移数不符。")
+        migration_ids[kind] = ids
+        (run / f"expected-{kind}-migrations.txt").write_text("\n".join(ids) + "\n")
+
+    container_id = None
+    try:
+        _, container_id = capture("container-run", ["docker", "run", "--detach", "--pull=never",
+            "--platform", "linux/amd64", "--name", name, "--publish", "127.0.0.1::1433",
+            "--env", "ACCEPT_EULA=Y", "--env", "MSSQL_SA_PASSWORD", IMAGE])
+        container_id = container_id.strip()
+        for attempt in range(1, 31):
+            code, _ = capture(f"ready-{attempt:02d}", [*sqlcmd, "master"], expected=None,
+                              data="SET NOCOUNT ON; SELECT 1;\n", input_label="SELECT 1")
+            if code == 0:
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError("专用 SQL Server 未就绪。")
+        _, binding = capture("container-port", ["docker", "port", name, "1433/tcp"])
+        host, port = binding.strip().split(":")
+        check(host == "127.0.0.1" and port.isdigit(), "SQL Server 未绑定预期的环回端口。")
+        for kind, database in databases.items():
+            env[f"ConnectionStrings__{kind}"] = (
+                f"Server={host},{port};Database={database};User Id=sa;Password={password};"
+                "Encrypt=True;TrustServerCertificate=True;")
+        create = "".join(f"CREATE DATABASE [{database}];\nGO\n" for database in databases.values())
+        (run / "create.sql").write_text(create)
+        capture("create-databases", [*sqlcmd, "master"], data=create, input_label="create.sql")
+        for kind, rows in snapshot("empty").items():
+            check("TABLE_COUNT|0" in rows and
+                  all(any(line.startswith(f"{table}_ABSENT|208|") for line in rows)
+                      for table in ("PERSONS", "COURSES")), f"{kind} 启动前存在业务对象。")
+
+        code, _ = run_entry("migrator-first", MIGRATOR, "-q")
+        first = snapshot("first")
+        check(code == 0, "Migrator 首跑失败。")
+        verify_loaded(run, "migrator-first", inventory[MIGRATOR])
+        for kind, rows in first.items():
+            verify_database(rows, migration_ids[kind], kind, None)
+
+        code, output = run_entry("probe", PROBE)
+        before = snapshot("before-rerun")
+        check(code == 0, "定向入口失败。")
+        verify_loaded(run, "probe", inventory[PROBE])
+        observations = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+        writes = [row["data"] for row in observations if row["observation"] == "write"]
+        check([row["entity"] for row in writes] == ["Person", "Course"] and
+              all(row["completed"] and row["id"] > 0 for row in writes), "缺少两个已提交业务写入。")
+        business = {kind: (row["id"], marker + "-" + row["entity"].lower())
+                    for kind, row in zip(databases, writes)}
+        for kind, rows in before.items():
+            verify_database(rows, migration_ids[kind], kind, business[kind])
+            business_prefixes = ("PERSONS_COUNT|", "PERSON|", "COURSES_COUNT|", "COURSE|")
+            check([line for line in rows if not line.startswith(business_prefixes)] ==
+                  [line for line in first[kind] if not line.startswith(business_prefixes)],
+                  f"{kind} 除业务行外出现其他变化。")
+
+        code, _ = run_entry("migrator-rerun", MIGRATOR, "-q")
+        after = snapshot("after-rerun")
+        check(code == 0, "Migrator 重跑失败。")
+        verify_loaded(run, "migrator-rerun", inventory[MIGRATOR])
+        check(before == after, "同一对库的重跑前后 SQL 快照不同。")
+        for kind, rows in after.items():
+            verify_database(rows, migration_ids[kind], kind, business[kind])
+        (run / "assertions.json").write_text(json.dumps({
+            "migrationCounts": {kind: len(ids) for kind, ids in migration_ids.items()},
+            "businessRows": business, "sameSqlSnapshotsBeforeAndAfterRerun": True
+        }, indent=2) + "\n")
+    finally:
+        if container_id:
+            capture("container-remove", ["docker", "rm", "--force", container_id])
+        _, residual = capture("container-status-after-cleanup", ["docker", "ps", "-a",
+            "--filter", f"name=^{name}$", "--format", "{{.Names}}"])
+        check(not residual.strip(), "本轮专用 SQL Server 容器仍存在。")
+
+
+def validate(run, work, dotnet, manifest):
+    env = dict(os.environ)
+    for name in ("DOTNET_STARTUP_HOOKS", "DOTNET_HOST_TRACE", "DOTNET_HOST_TRACEFILE"):
+        env.pop(name, None)
+    env.update(NUGET_PACKAGES=str(work / "packages"), NUGET_HTTP_CACHE_PATH=str(work / "http"),
+               NUGET_SCRATCH=str(work / "scratch"), DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    config = work / "NuGet.Config"
+    config.write_text(f'<configuration><packageSources><clear /><add key="nuget.org" value="{SOURCE}" />'
+                      '</packageSources></configuration>\n')
+    global_json = work / "global.json"
+    global_json.write_text(json.dumps({"sdk": {"version": SDK, "rollForward": "disable"}}) + "\n")
+    for item in (config, global_json):
+        shutil.copyfile(item, run / item.name)
+
+    def capture(label, cmd, *, cwd=work, data=None, input_label=None, extra_env=None, expected=0):
+        with (run / "commands.log").open("a") as log:
+            detail = shlex.join(cmd)
+            if extra_env:
+                detail = shlex.join([f"{key}={value}" for key, value in extra_env.items()]) + " " + detail
+            log.write(f"{label}\t{cwd}\t{detail}" + (f" < {input_label}" if input_label else "") + "\n")
+        result = subprocess.run(cmd, cwd=cwd, env=env | (extra_env or {}), input=data,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+        output = result.stdout
+        for key in ("ConnectionStrings__Default", "ConnectionStrings__Second", "MSSQL_SA_PASSWORD"):
+            if env.get(key):
+                output = output.replace(env[key], "[redacted]")
+        (run / f"{label}.log").write_text(output)
+        with (run / "exits.tsv").open("a") as exits:
+            exits.write(f"{label}\t{result.returncode}\n")
+        check(expected is None or result.returncode == expected, f"{label} 退出 {result.returncode}。")
+        return result.returncode, output
+
+    capture_inputs(run, capture)
+    capture("dotnet-info", [dotnet, "--info"])
+    capture("dotnet-runtimes", [dotnet, "--list-runtimes"])
+    archive = run / "R5-PACKAGE-CHECKSUMS.json"
+    if manifest is None:
+        capture("download-release-manifest", ["curl", "--fail", "--silent", "--show-error", "--location",
+                                               "--max-time", "45", "--retry", "2", "-o", str(archive), MANIFEST])
+    else:
+        shutil.copyfile(manifest, archive)
+    check(not any(Path(env[key]).exists() for key in ("NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH")),
+          "还原缓存起点应为空。")
+    artifacts = work / "artifacts"
+    args = [str(HERE / PROBE / f"{PROBE}.csproj"), "--artifacts-path", str(artifacts), "-p:R5Sample=true"]
+    capture("restore", [dotnet, "restore", *args, "--configfile", str(config)])
+    capture("build", [dotnet, "build", *args, "--no-restore", "-c", "Release"])
+    inventory = verify_graphs(run, work, artifacts, (MIGRATOR, PROBE), dotnet, capture)
+    run_databases(run, env, capture, artifacts, dotnet, inventory, run.name.removeprefix("run-"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, help="使用已有的官方发行附件，仍校验其固定 SHA-256")
+    parser.add_argument("--dotnet", default="dotnet")
+    args = parser.parse_args()
+    dotnet = shutil.which(args.dotnet)
+    check(dotnet is not None, "未找到 dotnet。")
+    dotnet = str(Path(dotnet).resolve())
+    suffix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + secrets.token_hex(3)
+    run = args.output.resolve() / ("run-" + suffix)
+    run.mkdir(parents=True)
+    print(run, flush=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="r5-dbcontext-target.") as temp:
+            work = Path(temp).resolve()
+            (run / "workpath").write_text(str(work) + "\n")
+            validate(run, work, dotnet, args.manifest)
+    except Exception as error:
+        (run / "outcome.txt").write_text(f"failed: {error}\n")
+        raise
+    else:
+        (run / "outcome.txt").write_text("passed\n")
+
+
+if __name__ == "__main__":
+    main()

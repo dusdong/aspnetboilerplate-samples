@@ -1,7 +1,10 @@
-﻿using Abp.EntityFrameworkCore.Configuration;
+﻿using Abp.Domain.Uow;
+using Abp.EntityFrameworkCore.Configuration;
+using Abp.MultiTenancy;
 using Abp.Modules;
 using Abp.Reflection.Extensions;
 using Abp.Zero.EntityFrameworkCore;
+using Castle.MicroKernel.Registration;
 using MultipleDbContextEfCoreDemo.EntityFrameworkCore.Seed;
 
 namespace MultipleDbContextEfCoreDemo.EntityFrameworkCore
@@ -16,10 +19,19 @@ namespace MultipleDbContextEfCoreDemo.EntityFrameworkCore
 
         public bool SkipDbSeed { get; set; }
 
+        public string SecondConnectionString { get; set; }
+
         public override void PreInitialize()
         {
             if (!SkipDbContextRegistration)
             {
+                Configuration.ReplaceService(typeof(IConnectionStringResolver), () =>
+                    IocManager.IocContainer.Register(
+                        Component.For<IConnectionStringResolver, IDbPerTenantConnectionStringResolver>()
+                            .ImplementedBy<SampleConnectionStringResolver>()
+                            .DependsOn(Dependency.OnValue("secondConnectionString", SecondConnectionString))
+                            .LifestyleTransient()));
+
                 // Configure first DbContext
                 Configuration.Modules.AbpEfCore().AddDbContext<MultipleDbContextEfCoreDemoDbContext>(options =>
                 {

@@ -26,10 +26,14 @@ namespace MultipleDbContextEfCoreDemo
     {
         private readonly IWebHostEnvironment _env;
         private readonly IConfigurationRoot _appConfiguration;
+        private readonly MultipleDbContextEfCoreDemoEntityFrameworkModule _entityFrameworkModule;
 
-        public MultipleDbContextEfCoreDemoWebCoreModule(IWebHostEnvironment env)
+        public MultipleDbContextEfCoreDemoWebCoreModule(
+            IWebHostEnvironment env,
+            MultipleDbContextEfCoreDemoEntityFrameworkModule entityFrameworkModule)
         {
             _env = env;
+            _entityFrameworkModule = entityFrameworkModule;
             _appConfiguration = env.GetAppConfiguration();
         }
 
@@ -37,6 +41,10 @@ namespace MultipleDbContextEfCoreDemo
         {
             Configuration.DefaultNameOrConnectionString = _appConfiguration.GetConnectionString(
                 MultipleDbContextEfCoreDemoConsts.ConnectionStringName
+            );
+
+            _entityFrameworkModule.SecondConnectionString = _appConfiguration.GetConnectionString(
+                MultipleDbContextEfCoreDemoConsts.SecondConnectionStringName
             );
 
             // Use database for language management

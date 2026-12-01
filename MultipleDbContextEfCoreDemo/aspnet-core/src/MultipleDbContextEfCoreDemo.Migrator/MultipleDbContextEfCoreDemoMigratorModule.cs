@@ -13,10 +13,12 @@ namespace MultipleDbContextEfCoreDemo.Migrator
     public class MultipleDbContextEfCoreDemoMigratorModule : AbpModule
     {
         private readonly IConfigurationRoot _appConfiguration;
+        private readonly MultipleDbContextEfCoreDemoEntityFrameworkModule _entityFrameworkModule;
 
         public MultipleDbContextEfCoreDemoMigratorModule(MultipleDbContextEfCoreDemoEntityFrameworkModule abpProjectNameEntityFrameworkModule)
         {
-            abpProjectNameEntityFrameworkModule.SkipDbSeed = true;
+            _entityFrameworkModule = abpProjectNameEntityFrameworkModule;
+            _entityFrameworkModule.SkipDbSeed = true;
 
             _appConfiguration = AppConfigurations.Get(
                 typeof(MultipleDbContextEfCoreDemoMigratorModule).GetAssembly().GetDirectoryPathOrNull()
@@ -27,6 +29,10 @@ namespace MultipleDbContextEfCoreDemo.Migrator
         {
             Configuration.DefaultNameOrConnectionString = _appConfiguration.GetConnectionString(
                 MultipleDbContextEfCoreDemoConsts.ConnectionStringName
+            );
+
+            _entityFrameworkModule.SecondConnectionString = _appConfiguration.GetConnectionString(
+                MultipleDbContextEfCoreDemoConsts.SecondConnectionStringName
             );
 
             Configuration.BackgroundJobs.IsJobExecutionEnabled = false;

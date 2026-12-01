@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework Condition="'$(R5Sample)' != 'true'">net8.0</TargetFramework>
+    <TargetFramework Condition="'$(R5Sample)' == 'true'">net10.0</TargetFramework>
     <AssetTargetFallback>$(AssetTargetFallback);portable-net45+win8+wp8+wpa81;</AssetTargetFallback>
     <AssemblyName>MultipleDbContextEfCoreDemo.Migrator</AssemblyName>
     <OutputType>Exe</OutputType>
@@ -15,7 +16,8 @@
     </None>
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Abp.Castle.Log4Net" Version="9.3.0" />
+    <PackageReference Condition="'$(R5Sample)' != 'true'" Include="Abp.Castle.Log4Net" Version="9.3.0" />
+    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.Castle.Log4Net" Version="[10.5.1]" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MultipleDbContextEfCoreDemo.Core\MultipleDbContextEfCoreDemo.Core.csproj" />
