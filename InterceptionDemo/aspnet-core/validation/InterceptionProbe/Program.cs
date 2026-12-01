@@ -1,0 +1,280 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Abp;
+using Abp.Dependency;
+using Castle.Core.Logging;
+using Castle.DynamicProxy;
+using Castle.MicroKernel.Registration;
+using InterceptionDemo;
+using InterceptionDemo.Interceptors;
+using InterceptionProbe;
+
+Console.WriteLine($"environment\t{RuntimeInformation.FrameworkDescription}\t{RuntimeInformation.OSDescription}\t{RuntimeInformation.ProcessArchitecture}");
+var calls = new ProbeCalls();
+var failed = 0;
+
+try
+{
+    using var ioc = new IocManager();
+    ioc.IocContainer.Register(Component.For<ILogger>().Instance(new ProbeLogger(calls)));
+    using var bootstrapper = AbpBootstrapper.Create<InterceptionProbeModule>(options => options.IocManager = ioc);
+    bootstrapper.Initialize();
+
+    ioc.IocContainer.Register(
+        Component.For<ProbeCalls>().Instance(calls),
+        Component.For<IProbeService>().ImplementedBy<ProbeService>(),
+        Component.For<PlainService>());
+
+    using var target = ioc.ResolveAsDisposable<IProbeService>();
+    using var plain = ioc.ResolveAsDisposable<PlainService>();
+
+    await Run("INT-01-target", nameof(IProbeService.Read), trace =>
+    {
+        var chain = InterceptorTypes(target.Object);
+        trace.Add("proxy-chain", string.Join(", ", chain.Select(type => type.ToString())));
+        Check(chain.Count(type => type == typeof(AbpAsyncDeterminationInterceptor<MeasureDurationWithPostAsyncActionInterceptor>)) == 1,
+            "目标代理需要恰好一个默认计时拦截器。");
+        VerifySynchronousSuccess(trace, target.Object.Read, intercepted: true);
+        return Task.CompletedTask;
+    });
+
+    await Run("INT-01-plain", nameof(PlainService.Read), trace =>
+    {
+        var chain = InterceptorTypes(plain.Object);
+        trace.Add("proxy-chain", chain.Length == 0 ? "(empty)" : string.Join(", ", chain.Select(type => type.ToString())));
+        Check(!chain.Contains(typeof(AbpAsyncDeterminationInterceptor<MeasureDurationWithPostAsyncActionInterceptor>)),
+            "普通服务代理链中出现了默认计时拦截器。");
+        VerifySynchronousSuccess(trace, plain.Object.Read, intercepted: false);
+        return Task.CompletedTask;
+    });
+
+    await Run("INT-02-sync-return", nameof(IProbeService.Read), trace =>
+    {
+        VerifySynchronousSuccess(trace, target.Object.Read, intercepted: true);
+        return Task.CompletedTask;
+    });
+
+    await Run("INT-03-task-target-first", nameof(IProbeService.ActAsync),
+        trace => VerifyTask(trace, target.Object.ActAsync, Completion.TargetFirst));
+    await Run("INT-03-task-action-first", nameof(IProbeService.ActAsync),
+        trace => VerifyTask(trace, target.Object.ActAsync, Completion.ActionFirst));
+    await Run("INT-04-generic-target-first", nameof(IProbeService.ReadAsync),
+        trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.TargetFirst));
+    await Run("INT-04-generic-action-first", nameof(IProbeService.ReadAsync),
+        trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.ActionFirst));
+
+    await Run("INT-05-sync-fault", nameof(IProbeService.Fail), trace =>
+    {
+        trace.Fault = NewFault(trace);
+        var fault = CaptureFault(target.Object.Fail);
+        VerifyFault(trace.Fault, fault);
+        trace.Add("caller-threw", FaultDetail(fault));
+        trace.Expect("target-start", "target-throw", "caller-threw");
+        return Task.CompletedTask;
+    });
+
+    await Run("INT-05-task-fault", nameof(IProbeService.ActAsync),
+        trace => VerifyTask(trace, target.Object.ActAsync, Completion.TargetFault));
+    await Run("INT-05-generic-fault", nameof(IProbeService.ReadAsync),
+        trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.TargetFault));
+}
+catch (Exception exception)
+{
+    Console.Error.WriteLine($"host-failure\t{exception}");
+    return 1;
+}
+finally
+{
+    foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies()
+                 .Where(assembly => !assembly.IsDynamic &&
+                     (assembly.GetName().Name is { } name &&
+                      (name == "Abp" || name.StartsWith("Abp.", StringComparison.Ordinal) ||
+                       name.StartsWith("Castle.", StringComparison.Ordinal) ||
+                       name.StartsWith("AutoMapper", StringComparison.Ordinal) ||
+                       name.StartsWith("InterceptionDemo.", StringComparison.Ordinal) ||
+                       name == "InterceptionProbe")))
+                 .OrderBy(assembly => assembly.FullName, StringComparer.Ordinal))
+    {
+        using var file = File.OpenRead(assembly.Location);
+        var hash = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
+        Console.WriteLine($"assembly\t{assembly.FullName}\t{assembly.Location}\t{hash}\t{assembly.GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>()?.FrameworkName}");
+    }
+}
+
+Console.WriteLine($"summary\tpassed={10 - failed}\tfailed={failed}");
+return failed == 0 ? 0 : 1;
+
+async Task Run(string id, string method, Func<CallTrace, Task> test)
+{
+    var trace = new CallTrace(id, method);
+    calls.Current = trace;
+    try
+    {
+        await test(trace);
+        Console.WriteLine($"case\t{id}\tPASS");
+    }
+    catch (Exception exception)
+    {
+        failed++;
+        Console.Error.WriteLine($"case\t{id}\tFAIL\t{exception}");
+    }
+    finally
+    {
+        calls.Current = null;
+    }
+}
+
+static Type[] InterceptorTypes(object service) =>
+    service is IProxyTargetAccessor proxy
+        ? proxy.GetInterceptors().Select(interceptor => interceptor.GetType()).ToArray()
+        : [];
+
+static void VerifySynchronousSuccess(CallTrace trace, Func<int> invoke, bool intercepted)
+{
+    var result = invoke();
+    trace.Add("caller-return", result.ToString());
+    Check(result == ProbeService.ExpectedValue, "同步调用没有返回目标值。");
+    if (intercepted)
+        trace.Expect("target-start", "target-return", "timing", "caller-return");
+    else
+        trace.Expect("target-start", "target-return", "caller-return");
+}
+
+static Task VerifyTask(CallTrace trace, Func<Task> invoke, Completion completion)
+{
+    var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    return VerifyAsync(trace, invoke, source.Task, source.SetResult, source.SetException, completion);
+}
+
+static Task VerifyGenericTask(CallTrace trace, Func<Task<int>> invoke, Completion completion)
+{
+    var source = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    return VerifyAsync(trace, invoke, source.Task, () => source.SetResult(ProbeService.ExpectedValue),
+        source.SetException, completion, async proxy => await (Task<int>)proxy);
+}
+
+static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original, Action complete,
+    Action<Exception> fault, Completion completion, Func<Task, Task<int>>? readResult = null)
+{
+    trace.Original = original;
+    var context = new ControlledContext();
+    var proxy = context.Invoke(invoke);
+    trace.Add("caller-received-task", $"original={original.Status}, proxy={proxy.Status}");
+    Check(!ReferenceEquals(original, proxy) && !original.IsCompleted && !proxy.IsCompleted,
+        "调用方应先取得独立、待完成的代理任务。");
+    trace.Expect("target-start", "action-start", "caller-received-task");
+
+    if (completion == Completion.ActionFirst)
+    {
+        await context.DispatchUntilAsync(trace.ActionEnded.Task);
+        trace.Add("caller-observed-action-only", $"original={original.Status}, proxy={proxy.Status}");
+        Check(!original.IsCompleted && !proxy.IsCompleted, "只有附加动作结束时，代理任务应继续等待。");
+        trace.Expect("target-start", "action-start", "caller-received-task", "action-end", "caller-observed-action-only");
+    }
+
+    var expectedFault = completion == Completion.TargetFault ? NewFault(trace) : null;
+    if (expectedFault is null)
+        complete();
+    else
+        fault(expectedFault);
+
+    Check(original.Status == (expectedFault is null ? TaskStatus.RanToCompletion : TaskStatus.Faulted),
+        "原任务没有到达预期终态。");
+    if (expectedFault is not null)
+    {
+        var originalFault = original.Exception!.InnerException!;
+        trace.Add("target-terminal", $"{original.Status}, {FaultDetail(originalFault)}");
+        VerifyFault(expectedFault, originalFault);
+    }
+    else if (original is Task<int> originalResult)
+    {
+        trace.Add("target-terminal", $"{original.Status}, value={originalResult.Result}");
+        Check(originalResult.Result == ProbeService.ExpectedValue, "原任务没有返回指定值。");
+    }
+    else
+        trace.Add("target-terminal", $"{original.Status}, value=(void)");
+
+    if (completion != Completion.ActionFirst)
+    {
+        trace.Add("caller-observed-target-only", $"original={original.Status}, proxy={proxy.Status}");
+        Check(!proxy.IsCompleted, "只有原任务结束时，代理任务应继续等待。");
+        trace.Expect("target-start", "action-start", "caller-received-task", "target-terminal", "caller-observed-target-only");
+        await context.DispatchUntilAsync(trace.ActionEnded.Task);
+    }
+
+    await context.DispatchUntilAsync(proxy);
+    if (expectedFault is not null)
+    {
+        var observed = await CaptureFaultAsync(proxy, readResult);
+        trace.Add("caller-faulted", $"proxy={proxy.Status}, {FaultDetail(observed)}");
+        VerifyFault(expectedFault, observed);
+        Check(proxy.Status == TaskStatus.Faulted, "代理任务的终态应为 Faulted。");
+        trace.Expect("target-start", "action-start", "caller-received-task", "target-terminal",
+            "caller-observed-target-only", "action-end", "caller-faulted");
+        return;
+    }
+
+    await proxy;
+    int? result = readResult is null ? null : await readResult(proxy);
+    trace.Add("caller-completed", $"proxy={proxy.Status}, value={result?.ToString() ?? "(void)"}");
+    Check(proxy.Status == TaskStatus.RanToCompletion, "代理任务的终态应为 RanToCompletion。");
+    Check(readResult is null || result == ProbeService.ExpectedValue, "泛型代理任务没有返回目标值。");
+    if (completion == Completion.ActionFirst)
+        trace.Expect("target-start", "action-start", "caller-received-task", "action-end",
+            "caller-observed-action-only", "target-terminal", "timing", "caller-completed");
+    else
+        trace.Expect("target-start", "action-start", "caller-received-task", "target-terminal",
+            "caller-observed-target-only", "action-end", "timing", "caller-completed");
+}
+
+static Exception CaptureFault(Func<int> invoke)
+{
+    try
+    {
+        invoke();
+    }
+    catch (Exception exception)
+    {
+        return exception;
+    }
+
+    throw new InvalidOperationException("同步代理调用返回了结果。");
+}
+
+static async Task<Exception> CaptureFaultAsync(Task proxy, Func<Task, Task<int>>? readResult)
+{
+    try
+    {
+        if (readResult is null)
+            await proxy;
+        else
+            await readResult(proxy);
+    }
+    catch (Exception exception)
+    {
+        return exception;
+    }
+
+    throw new InvalidOperationException("异步代理调用返回了成功结果。");
+}
+
+static ProbeFault NewFault(CallTrace trace) => new($"{trace.Id}/{Guid.NewGuid():N}");
+static string FaultDetail(Exception exception) => $"{exception.GetType().FullName}, {exception.Message}";
+
+static void VerifyFault(Exception expected, Exception observed) =>
+    Check(expected.GetType() == observed.GetType() && expected.Message == observed.Message,
+        $"异常类型或标记不一致。发出 {FaultDetail(expected)}，收到 {FaultDetail(observed)}。");
+
+static void Check(bool condition, string message)
+{
+    if (!condition)
+        throw new InvalidOperationException(message);
+}
+
+enum Completion
+{
+    TargetFirst,
+    ActionFirst,
+    TargetFault
+}

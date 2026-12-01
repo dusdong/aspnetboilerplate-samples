@@ -1,4 +1,6 @@
-﻿using Microsoft.AspNetCore.Authentication;
+﻿#if !NET10_0_OR_GREATER
+using Microsoft.AspNetCore.Authentication;
+#endif
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 using Abp.Authorization;
@@ -15,10 +17,16 @@ namespace InterceptionDemo.Identity
         public SecurityStampValidator(
             IOptions<SecurityStampValidatorOptions> options,
             SignInManager signInManager,
+#if !NET10_0_OR_GREATER
             ISystemClock systemClock,
+#endif
             ILoggerFactory loggerFactory,
             IUnitOfWorkManager unitOfWorkManager)
+#if NET10_0_OR_GREATER
+            : base(options, signInManager, loggerFactory, unitOfWorkManager)
+#else
             : base(options, signInManager, systemClock, loggerFactory, unitOfWorkManager)
+#endif
         {
         }
     }
