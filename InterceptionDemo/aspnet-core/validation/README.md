@@ -7,9 +7,12 @@
 | 原版 | 省略 | .NET 与 ASP.NET Core 8.0 |
 | R5 | `-p:R5Sample=true` | .NET 与 ASP.NET Core 10.0 |
 
-使用 .NET SDK 10.0.404，从样例的 `aspnet-core` 目录在 Bash 中执行。每次调用独立还原和构建。若构建 SDK 所在的 dotnet 缺少某组共享运行时，可用 `RUNTIME_DOTNET` 指定装有对应运行时的 dotnet。
+使用 .NET SDK 10.0.404，从样例的 `aspnet-core` 目录执行下列 Bash 段。每组独立还原、构建和运行。任一步失败时，整段立即返回该步的非零退出码。若两组需要不同的运行时宿主，分别执行两次，每次只保留末尾对应的 `run_probe` 调用，并在首行用 `RUNTIME_DOTNET=/path/to/dotnet bash <<'BASH'` 指定该组的宿主。
 
 ```bash
+bash <<'BASH'
+set -e
+
 run_probe() (
   set -euo pipefail
   project="$PWD/validation/InterceptionProbe/InterceptionProbe.csproj"
@@ -43,6 +46,9 @@ EOF
 
 run_probe                     # 原版
 run_probe -p:R5Sample=true    # 公开 R5
+BASH
 ```
 
-成功运行应退出 0，并输出十条 `case … PASS`。每条 `event` 带有用例和方法标识，`assembly` 行记录进程实际加载的程序集身份、路径、摘要和目标框架。两次运行的计时数值和异常标记会变化，异常标记应在同一调用的目标和调用方记录中保持一致。
+验收时逐组核对 `case` 原始记录。每组的十个约定场景各应有且仅有一条 `PASS`，两组合计二十条。每组的 `summary` 应报告 `executed=10`、`passed=10`、`failed=0`。探针分别检查场景覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
+
+每条 `event` 带有用例和方法标识，`assembly` 行记录进程实际加载的程序集身份、路径、摘要和目标框架。两次运行的计时数值和异常标记会变化，异常标记应在同一调用的目标和调用方记录中保持一致。

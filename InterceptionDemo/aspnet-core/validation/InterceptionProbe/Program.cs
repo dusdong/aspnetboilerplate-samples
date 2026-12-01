@@ -12,7 +12,24 @@ using InterceptionProbe;
 
 Console.WriteLine($"environment\t{RuntimeInformation.FrameworkDescription}\t{RuntimeInformation.OSDescription}\t{RuntimeInformation.ProcessArchitecture}");
 var calls = new ProbeCalls();
+// 独立核对交付版 5598ef6 的场景标识与本次调度的实际记录。
+var expectedCases = new HashSet<string>(StringComparer.Ordinal)
+{
+    "INT-01-target",
+    "INT-01-plain",
+    "INT-02-sync-return",
+    "INT-03-task-target-first",
+    "INT-03-task-action-first",
+    "INT-04-generic-target-first",
+    "INT-04-generic-action-first",
+    "INT-05-sync-fault",
+    "INT-05-task-fault",
+    "INT-05-generic-fault"
+};
+var caseRuns = new Dictionary<string, int>(StringComparer.Ordinal);
+var passed = 0;
 var failed = 0;
+var hostFailed = false;
 
 try
 {
@@ -82,7 +99,7 @@ try
 catch (Exception exception)
 {
     Console.Error.WriteLine($"host-failure\t{exception}");
-    return 1;
+    hostFailed = true;
 }
 finally
 {
@@ -102,17 +119,41 @@ finally
     }
 }
 
-Console.WriteLine($"summary\tpassed={10 - failed}\tfailed={failed}");
-return failed == 0 ? 0 : 1;
+var coverageComplete = true;
+foreach (var id in expectedCases.Where(id => !caseRuns.ContainsKey(id)))
+{
+    Console.Error.WriteLine($"coverage\tmissing\t{id}");
+    coverageComplete = false;
+}
+
+foreach (var (id, count) in caseRuns)
+{
+    if (count > 1)
+    {
+        Console.Error.WriteLine($"coverage\tduplicate\t{id}\tcount={count}");
+        coverageComplete = false;
+    }
+
+    if (!expectedCases.Contains(id))
+    {
+        Console.Error.WriteLine($"coverage\tunexpected\t{id}");
+        coverageComplete = false;
+    }
+}
+
+Console.WriteLine($"summary\tpassed={passed}\tfailed={failed}\texecuted={caseRuns.Values.Sum()}");
+return !hostFailed && coverageComplete && failed == 0 ? 0 : 1;
 
 async Task Run(string id, string method, Func<CallTrace, Task> test)
 {
     var trace = new CallTrace(id, method);
     calls.Current = trace;
+    caseRuns[id] = caseRuns.GetValueOrDefault(id) + 1;
     try
     {
         await test(trace);
         Console.WriteLine($"case\t{id}\tPASS");
+        passed++;
     }
     catch (Exception exception)
     {
