@@ -2,6 +2,7 @@ import { Component, Injector, ChangeDetectionStrategy } from '@angular/core';
 import { AppComponentBase } from '@shared/app-component-base';
 
 @Component({
+  standalone: false,
   selector: 'account-footer',
   templateUrl: './account-footer.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush

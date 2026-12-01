@@ -1,14 +1,14 @@
 import { NgModule, APP_INITIALIZER, LOCALE_ID } from '@angular/core';
 import { BrowserModule } from '@angular/platform-browser';
 import { BrowserAnimationsModule } from '@angular/platform-browser/animations';
-import { HttpClientModule, HTTP_INTERCEPTORS } from '@angular/common/http';
+import { HTTP_INTERCEPTORS, provideHttpClient, withInterceptors, withInterceptorsFromDi } from '@angular/common/http';
 
 import { ModalModule } from 'ngx-bootstrap/modal';
 import { BsDropdownModule } from 'ngx-bootstrap/dropdown';
 import { CollapseModule } from 'ngx-bootstrap/collapse';
 import { TabsModule } from 'ngx-bootstrap/tabs';
 
-import { AbpHttpInterceptor } from 'abp-ng2-module';
+import { AbpHttpInterceptor, RefreshTokenService } from 'abp-ng2-module';
 
 import { SharedModule } from '@shared/shared.module';
 import { ServiceProxyModule } from '@shared/service-proxies/service-proxy.module';
@@ -18,6 +18,7 @@ import { API_BASE_URL } from '@shared/service-proxies/service-proxies';
 
 import { RootComponent } from './root.component';
 import { AppInitializer } from './app-initializer';
+import { IdentitySessionService, prepareIdentitySessionLogin } from '@shared/auth/identity-session.service';
 
 export function getCurrentLanguage(): string {
   if (abp.localization.currentLanguage.name) {
@@ -32,7 +33,6 @@ export function getCurrentLanguage(): string {
   imports: [
     BrowserModule,
     BrowserAnimationsModule,
-    HttpClientModule,
     SharedModule.forRoot(),
     ModalModule.forRoot(),
     BsDropdownModule.forRoot(),
@@ -43,6 +43,8 @@ export function getCurrentLanguage(): string {
   ],
   declarations: [RootComponent],
   providers: [
+    provideHttpClient(withInterceptorsFromDi(), withInterceptors([prepareIdentitySessionLogin])),
+    { provide: RefreshTokenService, useExisting: IdentitySessionService },
     { provide: HTTP_INTERCEPTORS, useClass: AbpHttpInterceptor, multi: true },
     {
       provide: APP_INITIALIZER,

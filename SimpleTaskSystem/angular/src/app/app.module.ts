@@ -2,7 +2,6 @@ import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { HttpClientJsonpModule } from '@angular/common/http';
-import { HttpClientModule } from '@angular/common/http';
 import { ModalModule } from 'ngx-bootstrap/modal';
 import { BsDropdownModule } from 'ngx-bootstrap/dropdown';
 import { CollapseModule } from 'ngx-bootstrap/collapse';
@@ -80,7 +79,6 @@ import { CreateTaskComponent } from '@app/tasks/create-task/create-task.componen
         CommonModule,
         FormsModule,
         ReactiveFormsModule,
-        HttpClientModule,
         HttpClientJsonpModule,
         ModalModule.forChild(),
         BsDropdownModule,

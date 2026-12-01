@@ -4,6 +4,7 @@ import { SignalRAspNetCoreHelper } from '@shared/helpers/SignalRAspNetCoreHelper
 import { LayoutStoreService } from '@shared/layout/layout-store.service';
 
 @Component({
+  standalone: false,
   templateUrl: './app.component.html'
 })
 export class AppComponent extends AppComponentBase implements OnInit {

@@ -2,7 +2,6 @@ import { CommonModule } from '@angular/common';
 import { NgModule } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClientJsonpModule } from '@angular/common/http';
-import { HttpClientModule } from '@angular/common/http';
 import { ModalModule } from 'ngx-bootstrap/modal';
 import { AccountRoutingModule } from './account-routing.module';
 import { ServiceProxyModule } from '@shared/service-proxies/service-proxy.module';
@@ -22,7 +21,6 @@ import { TenantChangeDialogComponent } from './tenant/tenant-change-dialog.compo
     imports: [
         CommonModule,
         FormsModule,
-        HttpClientModule,
         HttpClientJsonpModule,
         SharedModule,
         ServiceProxyModule,

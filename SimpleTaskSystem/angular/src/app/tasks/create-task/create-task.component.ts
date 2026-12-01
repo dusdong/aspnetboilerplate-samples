@@ -4,6 +4,7 @@ import { CreateTaskInput, TaskServiceProxy, UserServiceProxy } from '@shared/ser
 import { BsModalRef } from 'ngx-bootstrap/modal';
 
 @Component({
+  standalone: false,
   selector: 'app-create-task',
   templateUrl: './create-task.component.html', 
 })

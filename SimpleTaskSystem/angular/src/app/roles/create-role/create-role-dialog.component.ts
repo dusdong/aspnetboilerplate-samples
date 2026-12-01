@@ -17,6 +17,7 @@ import {
 import { forEach as _forEach, map as _map } from 'lodash-es';
 
 @Component({
+  standalone: false,
   templateUrl: 'create-role-dialog.component.html'
 })
 export class CreateRoleDialogComponent extends AppComponentBase

@@ -1,6 +1,7 @@
 import { Component, Input, Output, EventEmitter } from '@angular/core';
 
 @Component({
+  standalone: false,
   selector: 'abp-pagination-controls',
   templateUrl: './abp-pagination-controls.component.html'
 })

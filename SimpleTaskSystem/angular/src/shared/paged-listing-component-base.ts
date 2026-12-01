@@ -16,6 +16,7 @@ export class PagedRequestDto {
 }
 
 @Component({
+    standalone: false,
     template: ''
 })
 export abstract class PagedListingComponentBase<TEntityDto> extends AppComponentBase implements OnInit {

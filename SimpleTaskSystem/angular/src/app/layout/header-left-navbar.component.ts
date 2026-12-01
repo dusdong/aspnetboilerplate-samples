@@ -2,6 +2,7 @@ import { Component, ChangeDetectionStrategy, OnInit } from '@angular/core';
 import { LayoutStoreService } from '@shared/layout/layout-store.service';
 
 @Component({
+  standalone: false,
   selector: 'header-left-navbar',
   templateUrl: './header-left-navbar.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush

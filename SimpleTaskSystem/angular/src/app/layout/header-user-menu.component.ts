@@ -2,6 +2,7 @@ import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { AppAuthService } from '@shared/auth/app-auth.service';
 
 @Component({
+  standalone: false,
   selector: 'header-user-menu',
   templateUrl: './header-user-menu.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush

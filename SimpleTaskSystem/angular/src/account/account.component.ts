@@ -8,6 +8,7 @@ import {
 import { AppComponentBase } from '@shared/app-component-base';
 
 @Component({
+  standalone: false,
   templateUrl: './account.component.html',
   encapsulation: ViewEncapsulation.None
 })

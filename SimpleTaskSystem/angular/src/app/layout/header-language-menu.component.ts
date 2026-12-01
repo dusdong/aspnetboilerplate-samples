@@ -12,6 +12,7 @@ import {
 import { filter as _filter } from 'lodash-es';
 
 @Component({
+  standalone: false,
   selector: 'header-language-menu',
   templateUrl: './header-language-menu.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush

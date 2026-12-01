@@ -4,6 +4,7 @@ import { TenantChangeDialogComponent } from './tenant-change-dialog.component';
 import { BsModalService } from 'ngx-bootstrap/modal';
 
 @Component({
+  standalone: false,
   selector: 'tenant-change',
   templateUrl: './tenant-change.component.html'
 })

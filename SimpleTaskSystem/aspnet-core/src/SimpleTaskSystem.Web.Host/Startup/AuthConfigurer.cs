@@ -2,7 +2,10 @@
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Http;
+using SimpleTaskSystem.Authentication.JwtBearer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
@@ -49,6 +52,23 @@ namespace SimpleTaskSystem.Web.Host.Startup
                         OnMessageReceived = QueryStringTokenResolver
                     };
                 });
+            }
+
+            if (configuration.GetValue<bool>(IdentitySession.Section + ":IsEnabled"))
+            {
+                services.AddMemoryCache();
+                services.AddSingleton<IdentitySessionTicketStore>();
+                services.AddAuthentication().AddCookie(IdentitySession.Scheme, options =>
+                {
+                    options.Cookie.Name = IdentitySession.Scheme;
+                    options.Cookie.HttpOnly = true;
+                    options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                    options.Cookie.SameSite = SameSiteMode.Strict;
+                    options.Cookie.Path = IdentitySession.CookiePath;
+                    options.SlidingExpiration = false;
+                });
+                services.AddOptions<CookieAuthenticationOptions>(IdentitySession.Scheme)
+                    .Configure<IdentitySessionTicketStore>((options, store) => options.SessionStore = store);
             }
         }
 

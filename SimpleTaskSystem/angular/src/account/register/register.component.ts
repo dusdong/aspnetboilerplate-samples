@@ -11,6 +11,7 @@ import { accountModuleAnimation } from '@shared/animations/routerTransition';
 import { AppAuthService } from '@shared/auth/app-auth.service';
 
 @Component({
+  standalone: false,
   templateUrl: './register.component.html',
   animations: [accountModuleAnimation()]
 })

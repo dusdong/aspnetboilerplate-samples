@@ -60,6 +60,30 @@ namespace SimpleTaskSystem
             tokenAuthConfig.Audience = _appConfiguration["Authentication:JwtBearer:Audience"];
             tokenAuthConfig.SigningCredentials = new SigningCredentials(tokenAuthConfig.SecurityKey, SecurityAlgorithms.HmacSha256);
             tokenAuthConfig.Expiration = TimeSpan.FromDays(1);
+            tokenAuthConfig.IdentitySessionEnabled = _appConfiguration.GetValue<bool>(IdentitySession.Section + ":IsEnabled");
+            if (tokenAuthConfig.IdentitySessionEnabled)
+            {
+                if (!_appConfiguration.GetValue<bool>("Authentication:JwtBearer:IsEnabled"))
+                {
+                    throw new InvalidOperationException("Identity session requires JWT bearer authentication.");
+                }
+
+                tokenAuthConfig.IdentitySessionAccessTokenLifetime = ReadLifetime(IdentitySession.Section + ":AccessTokenLifetimeSeconds", 900);
+                tokenAuthConfig.IdentitySessionLifetime = ReadLifetime(IdentitySession.Section + ":LifetimeSeconds", 28800);
+                tokenAuthConfig.RememberedIdentitySessionLifetime = ReadLifetime(IdentitySession.Section + ":RememberedLifetimeSeconds", 604800);
+                tokenAuthConfig.IdentitySessionOrigins = IdentitySession.GetCorsOrigins(_appConfiguration);
+            }
+        }
+
+        private TimeSpan ReadLifetime(string key, int fallbackSeconds)
+        {
+            var seconds = _appConfiguration.GetValue(key, fallbackSeconds);
+            if (seconds <= 0)
+            {
+                throw new InvalidOperationException($"'{key}' must be positive.");
+            }
+
+            return TimeSpan.FromSeconds(seconds);
         }
 
         public override void Initialize()

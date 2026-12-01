@@ -8,6 +8,7 @@ import { AppComponentBase } from '@shared/app-component-base';
 import { filter as _filter } from 'lodash-es';
 
 @Component({
+  standalone: false,
   selector: 'account-languages',
   templateUrl: './account-languages.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush

@@ -7,6 +7,7 @@ import {
 import { BsModalRef } from 'ngx-bootstrap/modal';
 
 @Component({
+  standalone: false,
   selector: 'app-reset-password',
   templateUrl: './reset-password.component.html'
 })

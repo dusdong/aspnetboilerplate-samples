@@ -19,6 +19,7 @@ class PagedRolesRequestDto extends PagedRequestDto {
 }
 
 @Component({
+  standalone: false,
   templateUrl: './roles.component.html',
   animations: [appModuleAnimation()]
 })

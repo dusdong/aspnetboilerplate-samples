@@ -7,6 +7,7 @@ import {
 import { AppComponentBase } from '@shared/app-component-base';
 
 @Component({
+  standalone: false,
   selector: 'sidebar-user-panel',
   templateUrl: './sidebar-user-panel.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush

@@ -2,8 +2,11 @@ import { Injectable, Injector } from '@angular/core';
 import { PlatformLocation, registerLocaleData } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import * as moment from 'moment-timezone';
+import { of } from 'rxjs';
+import { switchMap } from 'rxjs/operators';
 import { filter as _filter, merge as _merge } from 'lodash-es';
 import { AppConsts } from '@shared/AppConsts';
+import { IdentitySessionService } from '@shared/auth/identity-session.service';
 import { AppSessionService } from '@shared/session/app-session.service';
 import { environment } from './environments/environment';
 import { AccountServiceProxy, IsTenantAvailableInput, IsTenantAvailableOutput, TenantAvailabilityState } from '@shared/service-proxies/service-proxies';
@@ -38,7 +41,7 @@ export class AppInitializer {
                   const angularLocale = this.convertAbpLocaleToAngularLocale(
                     abp.localization.currentLanguage.name
                   );
-                  import(`/node_modules/@angular/common/locales/${angularLocale}.mjs`).then(
+                  import(`../node_modules/@angular/common/locales/${angularLocale}.mjs`).then(
                     (module) => {
                       registerLocaleData(module.default);
                       resolve(result);
@@ -93,7 +96,7 @@ export class AppInitializer {
     }
 
     const localeMapings = _filter(AppConsts.localeMappings, { from: locale });
-    if (localeMapings && localeMapings.length) {
+    if (localeMapings.length) {
       return localeMapings[0]['to'];
     }
 
@@ -118,24 +121,26 @@ export class AppInitializer {
     const cookieLangValue = abp.utils.getCookieValue(
       'Abp.Localization.CultureName'
     );
-    const token = abp.auth.getToken();
-
     const requestHeaders = {
       'Abp.TenantId': `${abp.multiTenancy.getTenantIdCookie()}`,
       '.AspNetCore.Culture': `c=${cookieLangValue}|uic=${cookieLangValue}`,
     };
 
-    if (token) {
-      requestHeaders['Authorization'] = `Bearer ${token}`;
-    }
+    const loadConfiguration = () => this._httpClient.get<any>(
+      `${AppConsts.remoteServiceBaseUrl}/AbpUserConfiguration/GetAll`,
+      { headers: requestHeaders }
+    );
 
-    this._httpClient
-      .get<any>(
-        `${AppConsts.remoteServiceBaseUrl}/AbpUserConfiguration/GetAll`,
-        {
-          headers: requestHeaders,
+    loadConfiguration()
+      .pipe(switchMap(response => {
+        if (!AppConsts.identitySessionRefreshEnabled || response.result.session.userId) {
+          return of(response);
         }
-      )
+
+        return this._injector.get(IdentitySessionService).tryAuthWithRefreshToken().pipe(
+          switchMap(restored => restored ? loadConfiguration() : of(response))
+        );
+      }))
       .subscribe((response) => {
         const result = response.result;
 
@@ -166,6 +171,7 @@ export class AppInitializer {
         AppConsts.appBaseUrl = response.appBaseUrl;
         AppConsts.remoteServiceBaseUrl = response.remoteServiceBaseUrl;
         AppConsts.localeMappings = response.localeMappings;
+        AppConsts.identitySessionRefreshEnabled = response.identitySessionRefreshEnabled === true;
 
         // Find tenant from subdomain
         var tenancyName = this.resolveTenancyName(response.appBaseUrl);

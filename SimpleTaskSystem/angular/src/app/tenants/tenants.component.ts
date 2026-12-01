@@ -20,6 +20,7 @@ class PagedTenantsRequestDto extends PagedRequestDto {
 }
 
 @Component({
+  standalone: false,
   templateUrl: './tenants.component.html',
   animations: [appModuleAnimation()]
 })

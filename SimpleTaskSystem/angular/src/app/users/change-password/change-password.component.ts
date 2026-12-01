@@ -10,6 +10,7 @@ import {
 import { AbpValidationError } from '@shared/components/validation/abp-validation.api';
 
 @Component({
+  standalone: false,
   templateUrl: './change-password.component.html',
   animations: [appModuleAnimation()]
 })

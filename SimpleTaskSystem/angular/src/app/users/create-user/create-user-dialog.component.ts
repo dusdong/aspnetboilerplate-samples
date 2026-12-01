@@ -16,6 +16,7 @@ import {
 import { AbpValidationError } from '@shared/components/validation/abp-validation.api';
 
 @Component({
+  standalone: false,
   templateUrl: './create-user-dialog.component.html'
 })
 export class CreateUserDialogComponent extends AppComponentBase

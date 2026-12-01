@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Linq;
 using System.Reflection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -10,7 +9,7 @@ using Castle.Facilities.Logging;
 using Abp.AspNetCore;
 using Abp.AspNetCore.Mvc.Antiforgery;
 using Abp.Castle.Logging.Log4Net;
-using Abp.Extensions;
+using SimpleTaskSystem.Authentication.JwtBearer;
 using SimpleTaskSystem.Configuration;
 using SimpleTaskSystem.Identity;
 using Abp.AspNetCore.SignalR.Hubs;
@@ -53,13 +52,7 @@ namespace SimpleTaskSystem.Web.Host.Startup
                 options => options.AddPolicy(
                     _defaultCorsPolicyName,
                     builder => builder
-                        .WithOrigins(
-                            // App:CorsOrigins in appsettings.json can contain more than one address separated by comma.
-                            _appConfiguration["App:CorsOrigins"]
-                                .Split(",", StringSplitOptions.RemoveEmptyEntries)
-                                .Select(o => o.RemovePostFix("/"))
-                                .ToArray()
-                        )
+                        .WithOrigins(IdentitySession.GetCorsOrigins(_appConfiguration))
                         .AllowAnyHeader()
                         .AllowAnyMethod()
                         .AllowCredentials()

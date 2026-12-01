@@ -8,8 +8,11 @@ import {
 import { BsModalRef, BsModalService } from "ngx-bootstrap/modal";
 import { CreateTaskComponent } from "./create-task/create-task.component";
 import { PagedListingComponentBase } from "@shared/paged-listing-component-base";
+import { observeIdentitySession } from "@shared/auth/identity-session-observation";
+import { tap } from "rxjs";
 
 @Component({
+  standalone: false,
   templateUrl: "./tasks.component.html",
 })
 export class TasksComponent extends PagedListingComponentBase<TaskDto> implements OnInit {
@@ -37,10 +40,18 @@ export class TasksComponent extends PagedListingComponentBase<TaskDto> implement
   }
 
   list(): void {
-    console.log(this.selectedTaskState)
-    this._taskService.getTasks(this.selectedTaskState).subscribe((data) => {
-      this.tasks = data.tasks;
-    })
+    this._taskService.getTasks(this.selectedTaskState).pipe(
+      tap({
+        subscribe: () => observeIdentitySession("query-subscribe"),
+        error: () => observeIdentitySession("query-error")
+      })
+    ).subscribe({
+      next: data => {
+        this.tasks = data.tasks;
+        observeIdentitySession("query-next");
+      },
+      complete: () => observeIdentitySession("query-complete")
+    });
   }
 
   update(task: UpdateTaskInput): void {

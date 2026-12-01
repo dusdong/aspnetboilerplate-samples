@@ -15,6 +15,7 @@ import {
 } from '@shared/service-proxies/service-proxies';
 
 @Component({
+  standalone: false,
   templateUrl: './edit-user-dialog.component.html'
 })
 export class EditUserDialogComponent extends AppComponentBase

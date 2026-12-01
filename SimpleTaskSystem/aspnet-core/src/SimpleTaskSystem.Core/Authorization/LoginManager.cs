@@ -1,4 +1,6 @@
 ﻿using Microsoft.AspNetCore.Identity;
+using System.Security.Claims;
+using System.Threading.Tasks;
 using Abp.Authorization;
 using Abp.Authorization.Users;
 using Abp.Configuration;
@@ -40,6 +42,36 @@ namespace SimpleTaskSystem.Authorization
                   roleManager, 
                   claimsPrincipalFactory)
         {
+        }
+
+        [UnitOfWork]
+        public virtual async Task<AbpLoginResult<Tenant, User>> RefreshLoginAsync(
+            ClaimsPrincipal principal, int? tenantId, Identity.SignInManager signInManager)
+        {
+            Tenant tenant = null;
+            if (tenantId.HasValue)
+            {
+                using (UnitOfWorkManager.Current.SetTenantId(null))
+                {
+                    tenant = await TenantRepository.FirstOrDefaultAsync(tenantId.Value);
+                    if (tenant == null || !tenant.IsActive)
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            using (UnitOfWorkManager.Current.SetTenantId(tenantId))
+            {
+                await UserManager.InitializeOptionsAsync(tenantId);
+                var user = await signInManager.ValidateSecurityStampAsync(principal);
+                if (user == null || user.TenantId != tenantId || await UserManager.IsLockedOutAsync(user))
+                {
+                    return null;
+                }
+
+                return await CreateLoginResultAsync(user, tenant);
+            }
         }
     }
 }

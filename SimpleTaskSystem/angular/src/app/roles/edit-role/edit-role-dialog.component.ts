@@ -18,6 +18,7 @@ import {
 } from '@shared/service-proxies/service-proxies';
 
 @Component({
+  standalone: false,
   templateUrl: 'edit-role-dialog.component.html'
 })
 export class EditRoleDialogComponent extends AppComponentBase

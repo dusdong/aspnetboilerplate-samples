@@ -9,6 +9,7 @@ import {
 } from '@shared/service-proxies/service-proxies';
 
 @Component({
+  standalone: false,
   templateUrl: './tenant-change-dialog.component.html'
 })
 export class TenantChangeDialogComponent extends AppComponentBase {

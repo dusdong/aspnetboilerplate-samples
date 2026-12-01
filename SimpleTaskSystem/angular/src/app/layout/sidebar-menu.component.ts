@@ -11,6 +11,7 @@ import {filter} from 'rxjs/operators';
 import {MenuItem} from '@shared/layout/menu-item';
 
 @Component({
+    standalone: false,
     selector: 'sidebar-menu',
     templateUrl: './sidebar-menu.component.html'
 })

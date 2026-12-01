@@ -13,6 +13,7 @@ import {
 } from '@shared/service-proxies/service-proxies';
 
 @Component({
+  standalone: false,
   templateUrl: 'edit-tenant-dialog.component.html'
 })
 export class EditTenantDialogComponent extends AppComponentBase

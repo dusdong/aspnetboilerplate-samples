@@ -21,6 +21,7 @@ class PagedUsersRequestDto extends PagedRequestDto {
 }
 
 @Component({
+  standalone: false,
   templateUrl: './users.component.html',
   animations: [appModuleAnimation()]
 })

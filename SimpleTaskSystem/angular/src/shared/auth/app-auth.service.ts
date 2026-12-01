@@ -1,9 +1,10 @@
 import { Injectable } from '@angular/core';
 import { Router } from '@angular/router';
 import { finalize } from 'rxjs/operators';
-import { TokenService, LogService, UtilsService } from 'abp-ng2-module';
+import { LogService } from 'abp-ng2-module';
 import { AppConsts } from '@shared/AppConsts';
 import { UrlHelper } from '@shared/helpers/UrlHelper';
+import { IdentitySessionService } from './identity-session.service';
 import {
     AuthenticateModel,
     AuthenticateResultModel,
@@ -13,35 +14,49 @@ import {
 @Injectable()
 export class AppAuthService {
     authenticateModel: AuthenticateModel;
-    authenticateResult: AuthenticateResultModel;
     rememberMe: boolean;
 
     constructor(
         private _tokenAuthService: TokenAuthServiceProxy,
         private _router: Router,
-        private _utilsService: UtilsService,
-        private _tokenService: TokenService,
+        private _identitySession: IdentitySessionService,
         private _logService: LogService
     ) {
         this.clear();
     }
 
     logout(reload?: boolean): void {
-        abp.auth.clearToken();
-        abp.utils.deleteCookie(AppConsts.authorization.encryptedAuthTokenName);
-        
-        if (reload !== false) {
-            location.href = AppConsts.appBaseUrl;
+        const complete = () => {
+            this._identitySession.clearTokens();
+            if (reload !== false) {
+                location.href = AppConsts.appBaseUrl;
+            }
+        };
+
+        if (AppConsts.identitySessionRefreshEnabled) {
+            this._identitySession.endSession().subscribe({
+                next: result => {
+                    complete();
+                    if (result === 'endpoint-unavailable') {
+                        this._logService.warn('[IdentitySession] Logout endpoint returned HTTP 404. Local credentials cleared only.');
+                    }
+                },
+                error: () => abp.message.error(abp.localization.localize('InternalServerError', 'AbpWeb')),
+            });
+        } else {
+            complete();
         }
     }
 
     authenticate(finallyCallback?: () => void): void {
         finallyCallback = finallyCallback || (() => { });
 
+        this.authenticateModel.rememberClient = this.rememberMe;
         this._tokenAuthService
             .authenticate(this.authenticateModel)
             .pipe(
                 finalize(() => {
+                    this.authenticateModel.password = undefined;
                     finallyCallback();
                 })
             )
@@ -53,42 +68,13 @@ export class AppAuthService {
     private processAuthenticateResult(
         authenticateResult: AuthenticateResultModel
     ) {
-        this.authenticateResult = authenticateResult;
-
-        if (authenticateResult.accessToken) {
-            // Successfully logged in
-            this.login(
-                authenticateResult.accessToken,
-                authenticateResult.encryptedAccessToken,
-                authenticateResult.expireInSeconds,
-                this.rememberMe
-            );
-        } else {
-            // Unexpected result!
-
+        if (!authenticateResult?.accessToken) {
             this._logService.warn('Unexpected authenticateResult!');
             this._router.navigate(['account/login']);
+            return;
         }
-    }
 
-    private login(
-        accessToken: string,
-        encryptedAccessToken: string,
-        expireInSeconds: number,
-        rememberMe?: boolean
-    ): void {
-        const tokenExpireDate = rememberMe
-            ? new Date(new Date().getTime() + 1000 * expireInSeconds)
-            : undefined;
-
-        this._tokenService.setToken(accessToken, tokenExpireDate);
-
-        this._utilsService.setCookieValue(
-            AppConsts.authorization.encryptedAuthTokenName,
-            encryptedAccessToken,
-            tokenExpireDate,
-            abp.appPath
-        );
+        this._identitySession.storeTokens(authenticateResult, this.rememberMe);
 
         let initialUrl = UrlHelper.initialUrl;
         if (initialUrl.indexOf('/login') > 0) {
@@ -101,7 +87,6 @@ export class AppAuthService {
     private clear(): void {
         this.authenticateModel = new AuthenticateModel();
         this.authenticateModel.rememberClient = false;
-        this.authenticateResult = null;
         this.rememberMe = false;
     }
 }

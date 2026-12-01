@@ -1,6 +1,7 @@
 import { Directive, ElementRef, Input } from '@angular/core';
 
 @Directive({
+  standalone: false,
   selector: '[busy]',
 })
 export class BusyDirective {

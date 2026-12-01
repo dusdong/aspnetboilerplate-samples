@@ -1,6 +1,7 @@
 {
   "remoteServiceBaseUrl": "https://localhost:44311",
   "appBaseUrl": "http://localhost:4200",
+  "identitySessionRefreshEnabled": false,
   "localeMappings": [
     {
       "from": "pt-BR",

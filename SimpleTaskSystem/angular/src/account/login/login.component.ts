@@ -5,6 +5,7 @@ import { accountModuleAnimation } from '@shared/animations/routerTransition';
 import { AppAuthService } from '@shared/auth/app-auth.service';
 
 @Component({
+  standalone: false,
   templateUrl: './login.component.html',
   animations: [accountModuleAnimation()]
 })

@@ -2,6 +2,7 @@ import { Injector, Pipe, PipeTransform } from '@angular/core';
 import { AppComponentBase } from '@shared/app-component-base';
 
 @Pipe({
+    standalone: false,
     name: 'localize'
 })
 export class LocalizePipe extends AppComponentBase implements PipeTransform {
