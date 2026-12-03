@@ -50,6 +50,16 @@ python3 -B aspnet-core/validation/verify-r5.py --mode db07 --output /绝对路�
 
 本次覆盖共享 Default 库的角色应用服务。Web 登录和独立租户数据库分别验收。DB-05 继续使用上文默认命令。
 
+### DB-07 回执离线回归
+
+在普通 Samples 克隆的本目录中，用 Python 3.9+ 和标准库运行以下命令。测试以随仓构造的 Probe 事件和两库终态快照调用现场验收使用的汇总函数，无需 SQL Server、Docker、网络或验收机原件。
+
+```sh
+python3 -B aspnet-core/validation/test_db07_verifier.py -v
+```
+
+完整回执应汇总三方角色、列表和更新结果，以及四个阶段的 SQL 读数。两个反例分别删除租户 B 的首次列表观测和 `after-b-to-a` 阶段的 B 角色行。前者应指出租户 B 的 `list`，后者应指出该阶段及缺少的角色 ID 或唯一标记。三例均符合预期时退出 `0`，任一判定或诊断不符时退出非零。现场角色隔离按上文 `verify-r5.py --mode db07 --output` 命令复跑。
+
 ## How To Run
 
 * Open project in Visual Studio 2017+.

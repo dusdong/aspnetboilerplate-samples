@@ -162,6 +162,39 @@ def verify_scenarios(probe_output, snapshots, databases, marker):
     return business, scenarios
 
 
+def db07_observations(events, observation, fields, expected_keys):
+    by_key = {}
+    for row in events.get(observation, []):
+        key = tuple(row.get(field) for field in fields)
+        by_key.setdefault(key, []).append(row)
+    for key in expected_keys:
+        label = "/".join((key[0].upper(), *key[1:]))
+        check(key in by_key, f"DB-07 {label} 缺少 {observation} 回执。")
+        check(len(by_key[key]) == 1, f"DB-07 {label} 重复记录 {observation} 回执。")
+    check(len(by_key) == len(expected_keys), f"DB-07 含非预期的 {observation} 回执。")
+    return {key: observations[0] for key, observations in by_key.items()}
+
+
+def verify_db07_role_sql(sql, database, created_roles, updated_roles):
+    phases = ("created", "own-updated", "after-a-to-b", "after-b-to-a")
+    check(tuple(row.get("phase") for row in sql) == phases, "DB-07 角色 SQL 阶段或顺序不符。")
+    for stage in sql:
+        phase = stage["phase"]
+        check(stage.get("database") == database,
+              f'DB-07 {phase} 的 SQL 库应为 {database}，实际为 {stage.get("database")!r}。')
+        expected = created_roles if phase == "created" else updated_roles
+        rows = {}
+        for row in stage.get("rows", []):
+            rows.setdefault(row.get("Id"), []).append(row)
+        missing_ids = [str(role["Id"]) for role in expected.values() if role["Id"] not in rows]
+        check(not missing_ids, f"DB-07 {phase} 的 SQL 缺少本轮角色 ID {', '.join(missing_ids)}。")
+        for role in expected.values():
+            role_id = role["Id"]
+            check(rows[role_id] == [role],
+                  f"DB-07 {phase} 的 SQL 角色 ID {role_id} 行数、归属、名称或显示名不符。")
+        check(len(rows) == len(expected), f"DB-07 {phase} 的 SQL 含非预期角色。")
+
+
 def verify_tenant_roles(output, snapshots, database, marker):
     events = {}
     for line in output.splitlines():
@@ -173,14 +206,82 @@ def verify_tenant_roles(output, snapshots, database, marker):
     tenants = events.get("db07-tenant-created", [])
     check(len(tenants) == 1, "DB-07 缺少唯一的租户 B 创建回执。")
     tenant = tenants[0]
-    check(sum(line.startswith(f'TENANT|{tenant["tenantId"]}|{tenant["TenancyName"]}|')
+    tenant_b = tenant.get("tenantId")
+    check(type(tenant_b) is int and tenant_b > 0 and tenant.get("TenancyName"),
+          "DB-07 租户 B 的 ID 或名称无效。")
+    check(sum(line.startswith(f'TENANT|{tenant_b}|{tenant["TenancyName"]}|')
               and line.endswith("|1|0|shared") for line in snapshots["Default"]) == 1,
           "最终独立 SQL 缺少活动的共享租户 B。")
-    sql = events.get("db07-sql", [])
-    check([row["phase"] for row in sql] == ["created", "own-updated", "after-a-to-b", "after-b-to-a"],
-          "DB-07 角色 SQL 缺少必需阶段。")
+
+    sides = ("host", "a", "b")
+    tenant_sides = ("a", "b")
+    created = db07_observations(events, "db07-created", ("Side",), [(side,) for side in sides])
+    own_updates = db07_observations(events, "db07-own-updated", ("Side",), [(side,) for side in tenant_sides])
+    lists = [(side, "list") for side in sides]
+    reads = [(side, "read-own") for side in tenant_sides]
+    visibility = db07_observations(events, "db07-visible", ("Side", "operation"), lists + reads)
+    operations = ([(side, "create") for side in sides] + lists + reads +
+                  [(side, operation) for side in tenant_sides for operation in ("update-own", "update-other")])
+    sessions = db07_observations(events, "db07-session", ("Side", "operation"), operations)
+
+    tenant_a = created["a",].get("TenantId")
+    check(type(tenant_a) is int and tenant_a > 0 and tenant_a != tenant_b, "DB-07 租户 A 的 ID 无效。")
+    tenant_ids = {"host": None, "a": tenant_a, "b": tenant_b}
+    role_fields = ("Id", "Name", "DisplayName")
+    created_roles = {}
+    for side in sides:
+        observation = created[side,]
+        role = {field: observation.get(field) for field in role_fields}
+        role_id = role["Id"]
+        check(type(role_id) is int and role_id > 0 and role["Name"] == f"{marker}-{side}" and
+              isinstance(role["DisplayName"], str) and bool(role["DisplayName"]) and
+              "TenantId" in observation and observation["TenantId"] == tenant_ids[side],
+              f"DB-07 {side}/create 的角色 ID、标记、归属或显示名不符。")
+        created_roles[side] = role | {"TenantId": tenant_ids[side]}
+    check(len({role["Id"] for role in created_roles.values()}) == len(sides), "DB-07 三个角色的 ID 必须不同。")
+
+    updated_roles = created_roles.copy()
+    for side in tenant_sides:
+        role = created_roles[side]
+        update = own_updates[side,]
+        display_name = update.get("DisplayName")
+        check((update.get("Id"), update.get("Name")) == (role["Id"], role["Name"]) and
+              isinstance(display_name, str) and bool(display_name) and display_name != role["DisplayName"],
+              f"DB-07 {side}/update-own 的角色 ID、标记或新显示名不符。")
+        updated_roles[side] = role | {"DisplayName": display_name}
+
+    user_ids = {side: sessions[side, "create"].get("UserId") for side in sides}
+    check(all(type(user_id) is int and user_id > 0 for user_id in user_ids.values()) and
+          len(set(user_ids.values())) == len(sides), "DB-07 三个管理员的会话用户 ID 无效或重复。")
+    service = sessions["host", "create"].get("service")
+    check(isinstance(service, str) and bool(service), "DB-07 缺少角色服务的会话观测。")
+    for (side, operation), session in sessions.items():
+        tenant_id = tenant_ids[side]
+        check(session.get("TenantId", "") == tenant_id and session.get("unitTenantId", "") == tenant_id and
+              session.get("UserId") == user_ids[side] and session.get("database") == database and
+              session.get("mayHaveTenant") is True and session.get("permission") == "Pages.Roles" and
+              session.get("granted") is True and session.get("service") == service,
+              f"DB-07 {side}/{operation} 的会话身份、目标库、租户过滤或角色服务权限不符。")
+
+    for (side, operation), observation in visibility.items():
+        roles = created_roles if operation == "list" else updated_roles
+        expected = {field: roles[side][field] for field in role_fields}
+        check(observation.get("visible") == [expected],
+              f"DB-07 {side}/{operation} 的可见角色 ID、标记、显示名或数量不符。")
+
     denied = events.get("db07-target-invisible", [])
-    check([row["Side"] for row in denied] == ["a", "b"], "DB-07 缺少双向目标不可见回执。")
+    check([row.get("Side") for row in denied] == list(tenant_sides), "DB-07 缺少双向目标不可见回执。")
+    for row, target_side in zip(denied, reversed(tenant_sides)):
+        side = row["Side"]
+        target = updated_roles[target_side]
+        error = row.get("error")
+        check((row.get("TenantId"), row.get("Id"), row.get("Name")) ==
+              (tenant_ids[side], target["Id"], target["Name"]) and isinstance(error, str) and
+              error.splitlines()[:1] == [f'Abp.AbpException: There is no role with id: {target["Id"]}'],
+              f'DB-07 {side}/update-other 缺少对方角色 ID {target["Id"]} 的目标不可见结果。')
+
+    sql = events.get("db07-sql", [])
+    verify_db07_role_sql(sql, database, created_roles, updated_roles)
     return {"database": database, "marker": marker, "tenantB": tenant, "sessions": events["db07-session"],
             "created": events["db07-created"], "visible": events["db07-visible"],
             "ownUpdates": events["db07-own-updated"], "invisibleTargets": denied, "roleSql": sql}
