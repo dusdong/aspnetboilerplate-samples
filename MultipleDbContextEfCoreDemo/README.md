@@ -26,6 +26,20 @@ python3 -B aspnet-core/validation/verify-r5.py --output /绝对路径/公开验�
 
 复跑 v10.5.2 首轮公开包时，在独立 Samples 克隆检出 `f228feecfe55b2fa42bb76f5ab318026d8ebe83a`，按该提交的 README 运行原工具。它使用 [v10.5.2 校验附件](https://github.com/dusdong/du.aspnetboilerplate/releases/download/v10.5.2/R5-PACKAGE-CHECKSUMS.json)，SHA-256 为 `be08d2d354d71dcb09802f8161496f213ebdd257826ed5adbf6af77fe9000dd5`。原版对照使用 Samples `128c1ffa785b929fc61f710f8f6f01b25802084c`。该对照的 Course 仓储在工作单元中连到 Default，写入和读回均出现 SQL 208。[原版与首轮公开结果](https://github.com/dusdong/du.aspnetboilerplate/blob/d754f73ae0f7c7d0c69229965afc046d20474274/docs/validation/samples.md#45-r5-公开包双库实测)
 
+## DB-07 共享库角色租户隔离
+
+使用上文的 Docker 镜像、SDK、运行时及公开包入口，在本目录运行以下命令。
+
+```sh
+python3 -B aspnet-core/validation/verify-r5.py --mode db07 --output /绝对路径/角色隔离验收回执
+```
+
+入口先在本轮专用的两个空库运行真实 Migrator，核对迁移历史和种子，再从宿主管理员会话经现有租户服务创建共享 Default 库的租户 B。定向 Probe 使用真实的宿主、默认租户 A 和租户 B 管理员，通过 DI 调用同一个 `IRoleAppService`。角色 Probe 使用样例 Identity 装配和 ABP 事件总线，让租户服务授予权限后按正常机制更新权限缓存。每次角色调用都使用新的作用域和工作单元，并核对 `Pages.Roles`、会话租户、实际数据库和默认 `MayHaveTenant` 过滤状态。
+
+退出 `0` 表示三个身份分别创建自己的角色，在新作用域只读到自己的本轮角色。A、B 分别更新本方角色并从新作用域读回，按已有角色 ID 尝试更新对方角色时，角色管理器分别报告找不到目标。独立 SQL 在创建、本方更新和每次交叉请求后对照 Default 中三行的 ID、`TenantId`、名称和显示名。回执的 `probe.log` 含会话、业务结果和 SQL 逐行结果，`assertions.json` 汇总各阶段，`tenant-roles-final-*.log` 保留最终分库快照。容器和临时缓存自动回收。
+
+本次覆盖共享 Default 库的角色应用服务。Web 登录和独立租户数据库分别验收。DB-05 继续使用上文默认命令。
+
 ## How To Run
 
 * Open project in Visual Studio 2017+.

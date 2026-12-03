@@ -9,12 +9,15 @@ using Abp.Modules;
 using Castle.DynamicProxy;
 using Castle.MicroKernel.Lifestyle;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using MultipleDbContextEfCoreDemo;
+using MultipleDbContextEfCoreDemo.Configuration;
 using MultipleDbContextEfCoreDemo.Courses;
 using MultipleDbContextEfCoreDemo.EntityFrameworkCore;
 using MultipleDbContextEfCoreDemo.Migrator;
+using MultipleDbContextEfCoreDemo.Migrator.DependencyInjection;
 using MultipleDbContextEfCoreDemo.Persons;
 using MultipleDbContextEfCoreDemo.Users;
 using System.Data;
@@ -38,9 +41,10 @@ internal static class Program
             return 0;
         }
 
-        if (args.Length != 0)
+        var tenantRoles = args is ["tenant-roles"];
+        if (args.Length != 0 && !tenantRoles)
         {
-            throw new ArgumentException("只接受 inspect-assets 或无参数运行。");
+            throw new ArgumentException("只接受 inspect-assets、tenant-roles 或无参数运行。");
         }
 
         var defaultConnection = RequiredEnv("ConnectionStrings__Default");
@@ -52,11 +56,17 @@ internal static class Program
             && !string.Equals(defaultDatabase, secondDatabase, StringComparison.OrdinalIgnoreCase),
             "需要指向不同的两个验收数据库。");
         Emit("runtime", new { RuntimeInformation.FrameworkDescription, architecture = RuntimeInformation.ProcessArchitecture.ToString() });
-        using var bootstrapper = AbpBootstrapper.Create<ProbeModule>();
+        using var bootstrapper = AbpBootstrapper.Create(tenantRoles ? typeof(TenantRoleProbeModule) : typeof(ProbeModule));
         var ioc = bootstrapper.IocManager;
         try
         {
             bootstrapper.Initialize();
+            if (tenantRoles)
+            {
+                await TenantRoleProbe.Run(ioc, defaultConnection, defaultDatabase, marker);
+                return 0;
+            }
+
             using (ioc.IocContainer.BeginScope())
             using (var applicationService = ioc.ResolveAsDisposable<IUserAppService>())
             {
@@ -251,7 +261,7 @@ internal static class Program
         Check(caller.State == ConnectionState.Closed, "Caller could not dispose own connection.");
     }
 
-    private static string QueryDatabase(DbConnection connection, DbTransaction? transaction = null)
+    internal static string QueryDatabase(DbConnection connection, DbTransaction? transaction = null)
     {
         using var cmd = connection.CreateCommand();
         cmd.Transaction = transaction;
@@ -259,7 +269,7 @@ internal static class Program
         return (string)cmd.ExecuteScalar()!;
     }
 
-    private static void Check(bool condition, string message)
+    internal static void Check(bool condition, string message)
     {
         if (!condition)
         {
@@ -270,7 +280,7 @@ internal static class Program
     private static string RequiredEnv(string name) =>
         Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException($"Missing {name}.");
 
-    private static void Emit(string observation, object data) =>
+    internal static void Emit(string observation, object data) =>
         Console.WriteLine(JsonSerializer.Serialize(new { observation, data }));
 
     private sealed class ExpectedRollbackException : Exception;
@@ -278,3 +288,26 @@ internal static class Program
 
 [DependsOn(typeof(MultipleDbContextEfCoreDemoApplicationModule), typeof(MultipleDbContextEfCoreDemoMigratorModule))]
 public sealed class ProbeModule : AbpModule;
+
+[DependsOn(typeof(MultipleDbContextEfCoreDemoApplicationModule), typeof(MultipleDbContextEfCoreDemoEntityFrameworkModule))]
+public sealed class TenantRoleProbeModule : AbpModule
+{
+    public TenantRoleProbeModule(MultipleDbContextEfCoreDemoEntityFrameworkModule entityFrameworkModule)
+    {
+        var configuration = AppConfigurations.Get(AppContext.BaseDirectory);
+        entityFrameworkModule.SkipDbSeed = true;
+        entityFrameworkModule.SecondConnectionString =
+            configuration.GetConnectionString(MultipleDbContextEfCoreDemoConsts.SecondConnectionStringName);
+    }
+
+    public override void PreInitialize()
+    {
+        Configuration.DefaultNameOrConnectionString = AppConfigurations.Get(AppContext.BaseDirectory)
+            .GetConnectionString(MultipleDbContextEfCoreDemoConsts.ConnectionStringName);
+        Configuration.BackgroundJobs.IsJobExecutionEnabled = false;
+        // 租户服务授予权限后，由正常的实体变更事件使角色权限缓存失效。
+        Configuration.EventBus.UseDefaultEventBus = false;
+    }
+
+    public override void Initialize() => ServiceCollectionRegistrar.Register(IocManager);
+}

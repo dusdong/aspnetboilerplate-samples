@@ -35,7 +35,7 @@ def check(condition, reason):
 def capture_inputs(run, capture):
     capture("samples-head", ["git", "-C", str(SAMPLE), "rev-parse", "HEAD"])
     capture("samples-diff", ["git", "-C", str(SAMPLE), "diff", "--binary", "HEAD", "--", "."])
-    for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "snapshot.sql",
+    for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "Probe/TenantRoleProbe.cs", "snapshot.sql",
                  "verify-r5.py", "verify_packages.py", "../../README.md",
                  "../src/MultipleDbContextEfCoreDemo.Core/MultipleDbContextEfCoreDemo.Core.csproj",
                  "../src/MultipleDbContextEfCoreDemo.Migrator/MultipleDbContextEfCoreDemo.Migrator.csproj",
@@ -162,10 +162,34 @@ def verify_scenarios(probe_output, snapshots, databases, marker):
     return business, scenarios
 
 
-def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
+def verify_tenant_roles(output, snapshots, database, marker):
+    events = {}
+    for line in output.splitlines():
+        if line.startswith("{"):
+            event = json.loads(line)
+            events.setdefault(event["observation"], []).append(event["data"])
+    check(events.get("db07-complete") == [{"database": database, "marker": marker, "scenarios": 4}],
+          "DB-07 缺少完整通过回执。")
+    tenants = events.get("db07-tenant-created", [])
+    check(len(tenants) == 1, "DB-07 缺少唯一的租户 B 创建回执。")
+    tenant = tenants[0]
+    check(sum(line.startswith(f'TENANT|{tenant["tenantId"]}|{tenant["TenancyName"]}|')
+              and line.endswith("|1|0|shared") for line in snapshots["Default"]) == 1,
+          "最终独立 SQL 缺少活动的共享租户 B。")
+    sql = events.get("db07-sql", [])
+    check([row["phase"] for row in sql] == ["created", "own-updated", "after-a-to-b", "after-b-to-a"],
+          "DB-07 角色 SQL 缺少必需阶段。")
+    denied = events.get("db07-target-invisible", [])
+    check([row["Side"] for row in denied] == ["a", "b"], "DB-07 缺少双向目标不可见回执。")
+    return {"database": database, "marker": marker, "tenantB": tenant, "sessions": events["db07-session"],
+            "created": events["db07-created"], "visible": events["db07-visible"],
+            "ownUpdates": events["db07-own-updated"], "invisibleTargets": denied, "roleSql": sql}
+
+
+def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, tenant_roles):
     name = "r5-dbcontext-target-" + suffix.lower().replace("_", "-")
     databases = {kind: f"R5DbTarget_{kind}_{suffix}" for kind in ("Default", "Second")}
-    marker = "r5-target-" + suffix
+    marker = "db07-" + suffix.replace("_", "") if tenant_roles else "r5-target-" + suffix
     password = "R5!" + secrets.token_urlsafe(32)
     env["MSSQL_SA_PASSWORD"] = password
     env["DBCONTEXT_SAMPLE_MARKER"] = marker
@@ -246,6 +270,17 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
         for kind, rows in first.items():
             verify_database(rows, migration_ids[kind], kind, None)
 
+        if tenant_roles:
+            code, output = run_entry("probe", PROBE, "tenant-roles")
+            final = snapshot("tenant-roles-final")
+            check(code == 0, "DB-07 定向入口失败。")
+            verify_loaded(run, "probe", inventory[PROBE])
+            check(final["Second"] == first["Second"], "DB-07 第二库快照在角色操作后发生变化。")
+            report = verify_tenant_roles(output, final, databases["Default"], marker)
+            report["migrationCounts"] = {kind: len(ids) for kind, ids in migration_ids.items()}
+            (run / "assertions.json").write_text(json.dumps(report, indent=2) + "\n")
+            return
+
         code, output = run_entry("probe", PROBE)
         before = snapshot("before-rerun")
         check(code == 0, "定向入口失败。")
@@ -305,7 +340,7 @@ def prepare_packages(run, config, capture, batch, manifest):
     return packages
 
 
-def validate(run, work, dotnet, batch, manifest):
+def validate(run, work, dotnet, batch, manifest, tenant_roles):
     env = dict(os.environ)
     for name in ("DOTNET_STARTUP_HOOKS", "DOTNET_HOST_TRACE", "DOTNET_HOST_TRACEFILE"):
         env.pop(name, None)
@@ -352,7 +387,7 @@ def validate(run, work, dotnet, batch, manifest):
                         "-p:RestoreAdditionalProjectFallbackFolders=", "-p:DisableImplicitNuGetFallbackFolder=true"])
     capture("build", [dotnet, "build", *args, "--no-restore"])
     inventory = verify_graphs(run, work, artifacts, (MIGRATOR, PROBE), dotnet, capture, package_inputs)
-    run_databases(run, env, capture, artifacts, dotnet, inventory, run.name.removeprefix("run-"))
+    run_databases(run, env, capture, artifacts, dotnet, inventory, run.name.removeprefix("run-"), tenant_roles)
 
 
 def main():
@@ -361,8 +396,12 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
     inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
+    parser.add_argument("--mode", choices=("db05", "db07"), default="db05",
+                        help="db05 验证双库仓储，db07 验证共享 Default 的角色租户隔离")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
+    if args.mode == "db07" and args.batch is not None:
+        parser.error("DB-07 使用公开包。")
     dotnet = shutil.which(args.dotnet)
     check(dotnet is not None, "未找到 dotnet。")
     dotnet = str(Path(dotnet).resolve())
@@ -374,7 +413,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="r5-dbcontext-target.") as temp:
             work = Path(temp).resolve()
             (run / "workpath").write_text(str(work) + "\n")
-            validate(run, work, dotnet, args.batch, args.manifest)
+            validate(run, work, dotnet, args.batch, args.manifest, args.mode == "db07")
     except Exception as error:
         (run / "outcome.txt").write_text(f"failed: {error}\n")
         raise
