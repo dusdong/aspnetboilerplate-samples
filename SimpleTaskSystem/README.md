@@ -41,7 +41,13 @@ Create & download your project from https://aspnetboilerplate.com/Templates
 
 在 SQL Server 样例库上使用 `R5Sample=true` 可选择 `net10.0`。Host 和 Migrator 沿各自的项目引用链启用同一模式。六个生产项目沿用现有程序集及类型。直接 Du 包使用精确范围 `[10.5.4]`，EF Core SQL Server、Design、Tools 和 JwtBearer 使用精确范围 `[10.0.15]`。前端沿用同一份 Angular 冻结锁和 production 构建。
 
-使用 .NET SDK `10.0.404`。为 Migrator 和 Web.Host 各准备一个独立源码副本，分别从各自的 `aspnet-core` 目录执行下面的 Bash 命令。为每次还原选择全新的缓存目录。原版复跑也用独立的两个副本，选择 `SAMPLE_MODE=original`，使用 .NET 和 ASP.NET Core 8 共享运行时。本轮原版用 `8.0.22`，可从 Samples 提交 `841814285e6a3663520d0b7fd1576ce2eb73c3c0` 取得固定历史源码。
+安装 .NET SDK `10.0.404`。先在新建的复跑目录执行以下命令，将 SDK 固定在该目录及其子目录，避免同机更新的 SDK 被自动选中。
+
+```bash
+dotnet new globaljson --sdk-version 10.0.404 --roll-forward disable
+```
+
+在这个复跑目录下为 Migrator 和 Web.Host 各准备一个独立源码副本，分别从各自的 `aspnet-core` 目录执行下面的 Bash 命令。为每次还原选择全新的缓存目录。原版复跑也用独立的两个副本，选择 `SAMPLE_MODE=original`，使用 .NET 和 ASP.NET Core 8 共享运行时。本轮原版用 `8.0.22`，可从 Samples 提交 `841814285e6a3663520d0b7fd1576ce2eb73c3c0` 取得固定历史源码。
 
 在源码目录之外准备 `NuGet.Config`，内容如下。
 
@@ -79,7 +85,7 @@ dotnet build "$project" "$@" -c Release --no-restore
 cd "src/$entry/bin/Release/$tfm"
 ```
 
-把 `ConnectionStrings__Default` 通过私有运行环境指向该场景的同一专用 SQL Server 库。在 Migrator 的 Release 输出目录运行 `dotnet SimpleTaskSystem.Migrator.dll -q`，确认退出 `0` 并读回迁移历史。在 Host 的 Release 输出目录设置环回 HTTPS 地址，例如 `ASPNETCORE_URLS=https://localhost:44311`，再运行 `dotnet SimpleTaskSystem.Web.Host.dll`。确保机器信任 HTTPS 开发证书，Host 的 `App__CorsOrigins` 和 `App__ClientRootAddress` 指向实际前端。
+把 `ConnectionStrings__Default` 通过私有运行环境指向该场景的同一专用 SQL Server 库。在 Migrator 的 Release 输出目录运行 `dotnet SimpleTaskSystem.Migrator.dll -q`，确认退出 `0` 并读回迁移历史。在 Host 的 Release 输出目录运行 `dotnet SimpleTaskSystem.Web.Host.dll`。样例的 `Kestrel:Endpoints:Http:Url` 默认绑定 `https://localhost:44311`。需要隔离端口时，设置 `Kestrel__Endpoints__Http__Url` 和 `App__ServerRootAddress` 为实际 HTTPS 地址。Kestrel 已配置的端点优先于 `ASPNETCORE_URLS`。确保浏览器信任 Host 的 HTTPS 证书，`App__CorsOrigins` 和 `App__ClientRootAddress` 指向实际前端。
 
 在独立 Angular 副本用 Node `22.22.0`、Yarn `1.22.22` 按[冻结锁](angular/README.md)安装并运行 `yarn build`。复用同次构建的 `dist/` 静态资产，在各场景的静态副本中配置 `assets/appconfig.production.json` 的前端与 Host 地址和续期开关。页面路由回退到 `index.html`。可核对浏览器实收主脚本和全局脚本的 SHA-256 是否与该次构建相同。
 
