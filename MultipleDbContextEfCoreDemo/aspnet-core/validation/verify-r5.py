@@ -97,6 +97,71 @@ def verify_database(lines, migrations, kind, inserted):
           "Default 的种子权限记录 ID 无效。")
 
 
+def verify_scenarios(probe_output, snapshots, databases, marker):
+    stages = ("write", "read", "rollback-observed", "rollback-exception")
+    events = {"Person": [], "Course": []}
+    for line in probe_output.splitlines():
+        if not line.startswith("{"):
+            continue
+        row = json.loads(line)
+        stage = row["observation"]
+        check(stage != "probe-failure", "Probe 回执含非预期异常。")
+        if stage in stages:
+            data = row["data"]
+            entity = data.get("entity")
+            check(entity in events, f"{stage} 回执的实体不符。")
+            events[entity].append((stage, data))
+
+    business = {}
+    scenarios = []
+    for kind, entity, table in (("Default", "Person", "dbo.Persons"), ("Second", "Course", "dbo.Courses")):
+        database = databases[kind]
+        label = f"{kind}/{entity}"
+        entity_events = events[entity]
+        for stage in stages:
+            count = sum(observed_stage == stage for observed_stage, _ in entity_events)
+            check(count == 1, f"{label} 的 {stage} 观察应恰有一条，实际 {count} 条。")
+        check(tuple(stage for stage, _ in entity_events) == stages, f"{label} 的观察顺序不符。")
+
+        write, read, rollback, error = (data for _, data in entity_events)
+        committed_marker = f"{marker}-{entity.lower()}"
+        rollback_marker = committed_marker + "-rollback"
+        committed_id = write.get("id")
+        rollback_id = rollback.get("id")
+        check(write.get("completed") is True and type(committed_id) is int and committed_id > 0,
+              f"{label} 的提交回执不符。")
+        check((read.get("id"), read.get("marker"), read.get("count")) == (committed_id, committed_marker, 1),
+              f"{label} 的新工作单元读回回执不符。")
+        observed_route = (rollback.get("database"), rollback.get("table"))
+        check(observed_route == (database, table),
+              f"{label} 的 rollback-observed 应查询 {database}/{table}，实际 {observed_route!r}。")
+        check(type(rollback_id) is int and rollback_id > 0 and rollback_id != committed_id and
+              rollback.get("marker") == rollback_marker and rollback.get("transaction") is True and
+              rollback.get("count") == 1, f"{label} 的 rollback-observed ID、标记、事务或行数不符。")
+        check((error.get("id"), error.get("marker"), error.get("exception")) ==
+              (rollback_id, rollback_marker, "ExpectedRollbackException"), f"{label} 的预期异常回执不符。")
+
+        lines = snapshots[kind]
+        check([line for line in lines if line.startswith("DATABASE|")] == [f"DATABASE|{database}"] and
+              lines.count(f"TABLE|{table}") == 1, f"{label} 的独立 SQL 库名或表不符。")
+        rows = [line.split("|", 2)[1:] for line in lines if line.startswith(f"{entity.upper()}|")]
+        committed = [row for row in rows if row[1] == committed_marker]
+        rolled_back = [row for row in rows if row[1] == rollback_marker]
+        check(committed == [[str(committed_id), committed_marker]], f"{label} 的提交记录独立终读不符。")
+        check(not rolled_back, f"{label} 的回滚标记独立终读应为零行，实际 {len(rolled_back)} 行。")
+
+        business[kind] = (committed_id, committed_marker)
+        scenarios.extend([
+            {"kind": kind, "entity": entity, "database": database, "table": table, "scenario": "commit",
+             "id": committed_id, "marker": committed_marker, "independentCount": len(committed)},
+            {"kind": kind, "entity": entity, "database": database, "table": table, "scenario": "rollback",
+             "id": rollback_id, "marker": rollback_marker, "transactionCount": rollback["count"],
+             "exception": error["exception"], "independentCount": len(rolled_back),
+             "committedId": committed_id, "committedCount": len(committed)},
+        ])
+    return business, scenarios
+
+
 def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
     name = "r5-dbcontext-target-" + suffix.lower().replace("_", "-")
     databases = {kind: f"R5DbTarget_{kind}_{suffix}" for kind in ("Default", "Second")}
@@ -118,7 +183,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
             _, output = capture(f"{stage}-{kind}", [*sqlcmd, database], data=snapshot_sql,
                                 input_label="snapshot.sql")
             lines = output.splitlines()
-            check(f"DATABASE|{database}" in lines, f"{stage} 查询了意外的数据库。")
+            check(f"DATABASE|{database}" in lines, f"{stage}/{kind} 的独立 SQL 查询未命中 {database}。")
             snapshots[kind] = lines
         return snapshots
 
@@ -185,12 +250,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
         before = snapshot("before-rerun")
         check(code == 0, "定向入口失败。")
         verify_loaded(run, "probe", inventory[PROBE])
-        observations = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-        writes = [row["data"] for row in observations if row["observation"] == "write"]
-        check([row["entity"] for row in writes] == ["Person", "Course"] and
-              all(row["completed"] and row["id"] > 0 for row in writes), "缺少两个已提交业务写入。")
-        business = {kind: (row["id"], marker + "-" + row["entity"].lower())
-                    for kind, row in zip(databases, writes)}
+        business, scenarios = verify_scenarios(output, before, databases, marker)
         for kind, rows in before.items():
             verify_database(rows, migration_ids[kind], kind, business[kind])
             business_prefixes = ("PERSONS_COUNT|", "PERSON|", "COURSES_COUNT|", "COURSE|")
@@ -207,7 +267,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
             verify_database(rows, migration_ids[kind], kind, business[kind])
         (run / "assertions.json").write_text(json.dumps({
             "migrationCounts": {kind: len(ids) for kind, ids in migration_ids.items()},
-            "businessRows": business, "sameSqlSnapshotsBeforeAndAfterRerun": True
+            "businessRows": business, "scenarios": scenarios, "sameSqlSnapshotsBeforeAndAfterRerun": True
         }, indent=2) + "\n")
     finally:
         if container_id:

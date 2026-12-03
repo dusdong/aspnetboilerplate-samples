@@ -73,6 +73,14 @@ internal static class Program
             await Read<Course>(ioc, courseId, course.Name, row => row.Name,
                 secondDatabase, typeof(MultipleDbContextEfCoreDemoSecondDbContext));
 
+            var personRollbackMarker = person.Name + "-rollback";
+            RollbackWrite(ioc, new Person { Name = personRollbackMarker }, personRollbackMarker,
+                defaultDatabase, typeof(MultipleDbContextEfCoreDemoDbContext), "dbo.Persons");
+
+            var courseRollbackMarker = course.Name + "-rollback";
+            RollbackWrite(ioc, new Course { Name = courseRollbackMarker }, courseRollbackMarker,
+                secondDatabase, typeof(MultipleDbContextEfCoreDemoSecondDbContext), "dbo.Courses");
+
             using var scope = ioc.IocContainer.BeginScope();
             using var resolver = ioc.ResolveAsDisposable<IDbContextResolver>();
             CheckConnections<MultipleDbContextEfCoreDemoDbContext>(ioc, resolver.Object,
@@ -103,6 +111,55 @@ internal static class Program
         Check(id > 0 && id == entity.Id, "仓储写入的 ID 无效。");
         Emit("write", new { entity = typeof(TEntity).Name, id, completed = true });
         return id;
+    }
+
+    private static void RollbackWrite<TEntity>(IIocManager ioc, TEntity entity, string marker,
+        string expectedDatabase, Type expectedContext, string table) where TEntity : class, IEntity<int>
+    {
+        var expectedFailure = new ExpectedRollbackException();
+        var entityName = typeof(TEntity).Name;
+        var id = 0;
+        try
+        {
+            using var scope = ioc.IocContainer.BeginScope();
+            using var manager = ioc.ResolveAsDisposable<IUnitOfWorkManager>();
+            using var repository = ioc.ResolveAsDisposable<IRepository<TEntity>>();
+            using var unit = manager.Object.Begin(TransactionScopeOption.RequiresNew);
+            var context = GetRepositoryWithDbContext(repository.Object).GetDbContext();
+            Check(context.GetType() == expectedContext, $"{entityName} 回滚场景的 DbContext 不符。");
+            id = repository.Object.InsertAndGetId(entity);
+            Check(id > 0 && id == entity.Id, $"{entityName} 回滚写入的 ID 无效。");
+
+            var transaction = context.Database.CurrentTransaction?.GetDbTransaction()
+                ?? throw new InvalidOperationException($"{entityName} 回滚写入缺少实际数据库事务。");
+            using var command = context.Database.GetDbConnection().CreateCommand();
+            command.Transaction = transaction;
+            // 表名来自本探针的固定场景，业务值全部作为 SQL 参数绑定。
+            command.CommandText = $"SELECT DB_NAME(), COUNT(*) FROM {table} WHERE Id = @id AND Name = @marker";
+            var idParameter = command.CreateParameter();
+            idParameter.ParameterName = "@id";
+            idParameter.DbType = DbType.Int32;
+            idParameter.Value = id;
+            command.Parameters.Add(idParameter);
+            var markerParameter = command.CreateParameter();
+            markerParameter.ParameterName = "@marker";
+            markerParameter.DbType = DbType.String;
+            markerParameter.Value = marker;
+            command.Parameters.Add(markerParameter);
+
+            using var result = command.ExecuteReader();
+            Check(result.Read(), $"{entityName} 回滚事务没有返回 SQL 读数。");
+            var database = result.GetString(0);
+            var count = result.GetInt32(1);
+            Check(database == expectedDatabase && count == 1,
+                $"{entityName} 回滚事务内的库名或行数不符。实际库 {database}，行数 {count}。");
+            Emit("rollback-observed", new { entity = entityName, database, table, id, marker, count, transaction = true });
+            throw expectedFailure;
+        }
+        catch (ExpectedRollbackException error) when (ReferenceEquals(error, expectedFailure))
+        {
+            Emit("rollback-exception", new { entity = entityName, id, marker, exception = nameof(ExpectedRollbackException) });
+        }
     }
 
     private static async Task Read<TEntity>(IIocManager ioc, int id, string marker, Func<TEntity, string> getName,
@@ -215,6 +272,8 @@ internal static class Program
 
     private static void Emit(string observation, object data) =>
         Console.WriteLine(JsonSerializer.Serialize(new { observation, data }));
+
+    private sealed class ExpectedRollbackException : Exception;
 }
 
 [DependsOn(typeof(MultipleDbContextEfCoreDemoApplicationModule), typeof(MultipleDbContextEfCoreDemoMigratorModule))]
