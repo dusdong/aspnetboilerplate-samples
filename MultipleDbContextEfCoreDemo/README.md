@@ -26,6 +26,16 @@ python3 -B aspnet-core/validation/verify-r5.py --output /绝对路径/公开验�
 
 复跑 v10.5.2 首轮公开包时，在独立 Samples 克隆检出 `f228feecfe55b2fa42bb76f5ab318026d8ebe83a`，按该提交的 README 运行原工具。它使用 [v10.5.2 校验附件](https://github.com/dusdong/du.aspnetboilerplate/releases/download/v10.5.2/R5-PACKAGE-CHECKSUMS.json)，SHA-256 为 `be08d2d354d71dcb09802f8161496f213ebdd257826ed5adbf6af77fe9000dd5`。原版对照使用 Samples `128c1ffa785b929fc61f710f8f6f01b25802084c`。该对照的 Course 仓储在工作单元中连到 Default，写入和读回均出现 SQL 208。[原版与首轮公开结果](https://github.com/dusdong/du.aspnetboilerplate/blob/d754f73ae0f7c7d0c69229965afc046d20474274/docs/validation/samples.md#45-r5-公开包双库实测)
 
+## DB-05 核验器离线回归
+
+在普通 Samples 克隆的本目录中，用 Python 3.9+ 和标准库运行以下命令。测试输入是随仓构造的探针事件与两库终态快照，无需 SQL Server、Docker、网络或验收机原件。
+
+```sh
+python3 -B aspnet-core/validation/test_db05_verifier.py -v
+```
+
+四例逐名报告。有效回执应返回两库各自的提交与回滚结果。其余三例分别删除、重复或改错 Course 的事务内观测，核验器须按预期原因拒绝。四例均符合预期时命令退出 `0`，任一例不符时退出非零。现场事务及独立 SQL 读数按上文的默认 `verify-r5.py --output` 命令复跑。
+
 ## DB-07 共享库角色租户隔离
 
 使用上文的 Docker 镜像、SDK、运行时及公开包入口，在本目录运行以下命令。
