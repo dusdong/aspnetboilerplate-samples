@@ -17,7 +17,11 @@ namespace SimpleTaskSystem.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
+#if NET10_0_OR_GREATER
+                .HasAnnotation("ProductVersion", "10.0.15")
+#else
                 .HasAnnotation("ProductVersion", "8.0.1")
+#endif
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -156,8 +160,13 @@ namespace SimpleTaskSystem.Migrations
                         .HasColumnType("nvarchar(256)");
 
                     b.Property<string>("Parameters")
+#if NET10_0_OR_GREATER
+                        .HasMaxLength(4096)
+                        .HasColumnType("nvarchar(max)");
+#else
                         .HasMaxLength(1024)
                         .HasColumnType("nvarchar(1024)");
+#endif
 
                     b.Property<string>("ReturnValue")
                         .HasColumnType("nvarchar(max)");
@@ -419,6 +428,12 @@ namespace SimpleTaskSystem.Migrations
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("datetime2");
 
+#if NET10_0_OR_GREATER
+                    b.Property<string>("FailReason")
+                        .HasMaxLength(1024)
+                        .HasColumnType("nvarchar(1024)");
+
+#endif
                     b.Property<byte>("Result")
                         .HasColumnType("tinyint");
 

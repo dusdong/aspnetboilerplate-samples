@@ -29,13 +29,66 @@ Create & download your project from https://aspnetboilerplate.com/Templates
 
 ## Angular 19 维护入口
 
-样例前端使用 Angular `19.2.1`、`abp-ng2-module 12.1.0` 与 `abp-web-resources 6.1.0`。后端使用本目录的 .NET 8 Web.Host 与 ASP.NET Boilerplate `9.1.0`。从 [Angular 工作区](angular/README.md) 按冻结锁还原、启动、构建和运行测试。
+样例前端使用 Angular `19.2.1`、`abp-ng2-module 12.1.0` 与 `abp-web-resources 6.1.0`。后端默认使用本目录的 .NET 8 Web.Host 与 ASP.NET Boilerplate `9.1.0`，也可[显式选择 R5](#r5-公开包入口)。从 [Angular 工作区](angular/README.md) 按冻结锁还原、启动、构建和运行测试。
 
 本地运行需要独立的 SQL Server 样例库，以及浏览器可访问的 HTTPS 开发证书。先为 Migrator 和 Host 设置相同的 `ConnectionStrings__Default`。在 `aspnet-core/src/SimpleTaskSystem.Migrator` 运行 `dotnet run -- -q` 完成迁移和种子初始化，再在 `aspnet-core/src/SimpleTaskSystem.Web.Host` 运行 `dotnet run`。默认 Host 地址为 `https://localhost:44311`，Angular 地址为 `http://localhost:4200`。若调整地址，同时核对 Host 的 `App:CorsOrigins` 与 Angular 工作区 `src/assets/appconfig*.json`。
 
 使用样例库的种子账号登录后，在侧栏选择 **Tasks**。该页面支持查看全部、进行中和已完成任务，并通过 **Create** 对话框创建和指派任务。
 
 2026-12-01 在 macOS ARM64 上验证了冻结锁还原、生产构建和现有 Karma 用例。在 Chrome for Testing `158.0.8127.88` 中，样例生产前端连接实际 Web.Host 与独立 SQL Server 数据库。实测登录和创建任务均返回 HTTP 200，任务查询携带 Bearer 认证头。进行中、已完成和全部三个筛选分别发出 `State=1`、`State=2`、`State=0`，页面列表与 Host 返回结果一致。
+
+### R5 公开包入口
+
+在 SQL Server 样例库上使用 `R5Sample=true` 可选择 `net10.0`。Host 和 Migrator 沿各自的项目引用链启用同一模式。六个生产项目沿用现有程序集及类型。直接 Du 包使用精确范围 `[10.5.4]`，EF Core SQL Server、Design、Tools 和 JwtBearer 使用精确范围 `[10.0.15]`。前端沿用同一份 Angular 冻结锁和 production 构建。
+
+使用 .NET SDK `10.0.404`。为 Migrator 和 Web.Host 各准备一个独立源码副本，分别从各自的 `aspnet-core` 目录执行下面的 Bash 命令。为每次还原选择全新的缓存目录。原版复跑也用独立的两个副本，选择 `SAMPLE_MODE=original`，使用 .NET 和 ASP.NET Core 8 共享运行时。本轮原版用 `8.0.22`，可从 Samples 提交 `841814285e6a3663520d0b7fd1576ce2eb73c3c0` 取得固定历史源码。
+
+在源码目录之外准备 `NuGet.Config`，内容如下。
+
+```xml
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <fallbackPackageFolders><clear /></fallbackPackageFolders>
+</configuration>
+```
+
+```bash
+set -e
+entry=SimpleTaskSystem.Migrator   # Host 副本填写 SimpleTaskSystem.Web.Host
+sample_mode=${SAMPLE_MODE:-r5}
+nuget_config="/绝对路径/NuGet.Config"
+cache="$(mktemp -d "${TMPDIR:-/tmp}/sts-nuget.XXXXXXXX")"
+export NUGET_PACKAGES="$cache/packages"
+export NUGET_HTTP_CACHE_PATH="$cache/http"
+export NUGET_PLUGINS_CACHE_PATH="$cache/plugins"
+export NUGET_SCRATCH="$cache/scratch"
+unset R5Sample
+set --
+tfm=net8.0
+if [ "$sample_mode" = r5 ]; then
+  set -- -p:R5Sample=true
+  tfm=net10.0
+fi
+test "$(dotnet --version)" = 10.0.404
+project="src/$entry/$entry.csproj"
+dotnet restore "$project" "$@" --configfile "$nuget_config" --no-http-cache
+dotnet build "$project" "$@" -c Release --no-restore
+cd "src/$entry/bin/Release/$tfm"
+```
+
+把 `ConnectionStrings__Default` 通过私有运行环境指向该场景的同一专用 SQL Server 库。在 Migrator 的 Release 输出目录运行 `dotnet SimpleTaskSystem.Migrator.dll -q`，确认退出 `0` 并读回迁移历史。在 Host 的 Release 输出目录设置环回 HTTPS 地址，例如 `ASPNETCORE_URLS=https://localhost:44311`，再运行 `dotnet SimpleTaskSystem.Web.Host.dll`。确保机器信任 HTTPS 开发证书，Host 的 `App__CorsOrigins` 和 `App__ClientRootAddress` 指向实际前端。
+
+在独立 Angular 副本用 Node `22.22.0`、Yarn `1.22.22` 按[冻结锁](angular/README.md)安装并运行 `yarn build`。复用同次构建的 `dist/` 静态资产，在各场景的静态副本中配置 `assets/appconfig.production.json` 的前端与 Host 地址和续期开关。页面路由回退到 `index.html`。可核对浏览器实收主脚本和全局脚本的 SHA-256 是否与该次构建相同。
+
+1. **独立空库。** 迁移前确认库内无用户表。首次 R5 迁移应登记 29 条 `10.0.15` 记录，包含 `20261203100303_R5SqlServerModelAlignment`，并初始化种子和任务权限。关闭两端续期开关，登录后创建并指派任务、更新为已完成，检查全部、进行中和已完成筛选对应 `State=0/1/2`，对账任务 API、页面与 SQL。任务请求使用 Bearer，默认登录无 Identity 会话票据或续期请求。
+2. **原版同库接续。** 先由原版迁移及 Host 在另一专用库生成 28 条 `8.0.1` 历史和一条已完成任务。停写后记录数据库身份、迁移、账号和任务，做含校验和的完整备份，运行 `RESTORE VERIFYONLY ... WITH CHECKSUM` 核对介质并记录备份集与 SHA-256。对同一原库运行 R5 Migrator，确认原 28 条历史与原任务仍在，只追加 1 条 `10.0.15` 迁移。该迁移为登录尝试添加可空的 `FailReason`，并将审计列 `Parameters` 扩为 `nvarchar(max)`，模型上限为 4096。用新浏览器会话和原账号读回原任务，再新建一条带唯一标记的任务，记录它在升级后写入。
+3. **可选 Identity 续期。** 按[登录与续期](#登录与续期)在同站点 HTTPS 的两端开启功能，开新浏览器会话，以独立样例库和 12 秒时效等待访问令牌实际到期。切换一次任务筛选，确认原查询 401、单次续期 200/成功、同查询带新 Bearer 重试 200，并读回同账号任务、观察原订阅完成。检查票据保护和正常退出 204，退出后续期应返回 401。
+4. **恢复原版。** 读取备份逻辑文件名，将升级前备份用独立库名和两份独立 MDF/LDF 路径执行 `RESTORE DATABASE ... WITH MOVE ..., CHECKSUM, RECOVERY`。先核对库身份、原 28 条迁移、账号及原任务，确认无升级后标记。让原版 Host 指向恢复库，在新浏览器会话用原账号登录、读回原任务，再核对该次成功登录记录与仍为一条的任务数。保留升级库及写入清单，按业务记录对账和补录恢复点后的新增与变更。
+
+现有 `SimpleTaskSystem.Tests` 使用原版入口，默认项目引用属性即可运行。nuget.org 当前缺 `Du.Abp.TestBase 10.5.4` 与 `Du.Abp.AspNetCore.TestBase 10.5.4`，R5 测试套件未执行。历史 `SimpleTaskSystem.Web.Tests` 位于解决方案之外，定向构建因缺失 `SimpleTaskSystem.Web.Mvc` 失败，未执行用例。
 
 ### 登录与续期
 
