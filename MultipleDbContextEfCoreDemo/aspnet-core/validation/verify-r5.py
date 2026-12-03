@@ -1,4 +1,4 @@
-"""还原并运行公开 R5 双库样例，保存脱敏验收回执。"""
+"""使用签后公开包或冻结候选运行 R5 双库样例，保存脱敏验收回执。"""
 
 import argparse
 from datetime import datetime, timezone
@@ -14,7 +14,9 @@ import subprocess
 import tempfile
 import time
 
-from verify_packages import SOURCE, verify_graphs, verify_loaded
+from verify_packages import (BATCH_SHA, PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_REF, PUBLIC_EVIDENCE_SHA,
+                             PUBLIC_EVIDENCE_URL, PUBLIC_MANIFEST, PUBLIC_MANIFEST_SHA, prepare_batch,
+                             prepare_public, read_public_manifest, verify_graphs, verify_loaded)
 
 HERE = Path(__file__).resolve().parent
 SAMPLE = HERE.parent
@@ -23,8 +25,6 @@ PROBE = "Probe"
 SDK = "10.0.404"
 IMAGE = ("mcr.microsoft.com/mssql/server@sha256:"
          "0ec7739e1c5ec2f57861facbe1f2b74f1d3e147c7c97edf91eeea920c5944d9c")
-MANIFEST = ("https://github.com/dusdong/du.aspnetboilerplate/releases/download/"
-            "v10.5.2/R5-PACKAGE-CHECKSUMS.json")
 
 
 def check(condition, reason):
@@ -36,10 +36,13 @@ def capture_inputs(run, capture):
     capture("samples-head", ["git", "-C", str(SAMPLE), "rev-parse", "HEAD"])
     capture("samples-diff", ["git", "-C", str(SAMPLE), "diff", "--binary", "HEAD", "--", "."])
     for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "snapshot.sql",
-                 "verify-r5.py", "verify_packages.py",
+                 "verify-r5.py", "verify_packages.py", "../../README.md",
+                 "../src/MultipleDbContextEfCoreDemo.Core/MultipleDbContextEfCoreDemo.Core.csproj",
+                 "../src/MultipleDbContextEfCoreDemo.Migrator/MultipleDbContextEfCoreDemo.Migrator.csproj",
+                 "../src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/MultipleDbContextEfCoreDemo.EntityFrameworkCore.csproj",
                  "../src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/EntityFrameworkCore/SampleConnectionStringResolver.cs"):
         path = (HERE / name).resolve()
-        dest = run / "candidate-files" / path.relative_to(SAMPLE)
+        dest = run / "candidate-files" / path.relative_to(SAMPLE.parent)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
     inputs = {str(path.relative_to(run / "candidate-files")): sha256(path.read_bytes()).hexdigest()
@@ -155,6 +158,8 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
         else:
             raise RuntimeError("专用 SQL Server 未就绪。")
         _, binding = capture("container-port", ["docker", "port", name, "1433/tcp"])
+        capture("sql-server-version", [*sqlcmd, "master"],
+                data="SET NOCOUNT ON; SELECT @@VERSION;\n", input_label="SELECT @@VERSION")
         host, port = binding.strip().split(":")
         check(host == "127.0.0.1" and port.isdigit(), "SQL Server 未绑定预期的环回端口。")
         for kind, database in databases.items():
@@ -212,19 +217,44 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix):
         check(not residual.strip(), "本轮专用 SQL Server 容器仍存在。")
 
 
-def validate(run, work, dotnet, manifest):
+def prepare_packages(run, config, capture, batch, manifest):
+    if batch is not None:
+        batch = batch.resolve()
+        packages = prepare_batch(batch, config)
+        shutil.copyfile(batch / "manifest.json", run / "frozen-manifest.json")
+        (run / "frozen-manifest.sha256").write_text(BATCH_SHA + "\n")
+        return packages
+
+    def download(filename):
+        capture(f"download-{filename}", ["curl", "--fail", "--silent", "--show-error", "--location",
+                "--connect-timeout", "12", "--max-time", "30", "--retry", "2",
+                "--header", "Accept: application/vnd.github.raw+json", "--write-out",
+                "%{http_code} %{url_effective}\n", "-o", str(run / filename),
+                f"{PUBLIC_EVIDENCE_URL}{filename}?ref={PUBLIC_EVIDENCE_REF}"])
+
+    local_manifest = run / PUBLIC_MANIFEST
+    if manifest is None:
+        download(PUBLIC_MANIFEST)
+    else:
+        shutil.copyfile(manifest, local_manifest)
+    manifest_data = read_public_manifest(local_manifest)
+    download(PUBLIC_EVIDENCE)
+    packages = prepare_public(manifest_data, run / PUBLIC_EVIDENCE, config)
+    (run / "public-inputs.sha256").write_text(
+        f"{PUBLIC_MANIFEST_SHA}  {PUBLIC_MANIFEST}\n{PUBLIC_EVIDENCE_SHA}  {PUBLIC_EVIDENCE}\n")
+    return packages
+
+
+def validate(run, work, dotnet, batch, manifest):
     env = dict(os.environ)
     for name in ("DOTNET_STARTUP_HOOKS", "DOTNET_HOST_TRACE", "DOTNET_HOST_TRACEFILE"):
         env.pop(name, None)
     env.update(NUGET_PACKAGES=str(work / "packages"), NUGET_HTTP_CACHE_PATH=str(work / "http"),
-               NUGET_SCRATCH=str(work / "scratch"), DOTNET_CLI_TELEMETRY_OPTOUT="1")
+               NUGET_SCRATCH=str(work / "scratch"), DOTNET_CLI_HOME=str(work / "dotnet"),
+               NUGET_PLUGINS_CACHE_PATH=str(work / "plugins"), DOTNET_CLI_TELEMETRY_OPTOUT="1")
     config = work / "NuGet.Config"
-    config.write_text(f'<configuration><packageSources><clear /><add key="nuget.org" value="{SOURCE}" />'
-                      '</packageSources></configuration>\n')
     global_json = work / "global.json"
     global_json.write_text(json.dumps({"sdk": {"version": SDK, "rollForward": "disable"}}) + "\n")
-    for item in (config, global_json):
-        shutil.copyfile(item, run / item.name)
 
     def capture(label, cmd, *, cwd=work, data=None, input_label=None, extra_env=None, expected=0):
         with (run / "commands.log").open("a") as log:
@@ -244,29 +274,33 @@ def validate(run, work, dotnet, manifest):
         check(expected is None or result.returncode == expected, f"{label} 退出 {result.returncode}。")
         return result.returncode, output
 
+    package_inputs = prepare_packages(run, config, capture, batch, manifest)
+    for item in (config, global_json):
+        shutil.copyfile(item, run / item.name)
     capture_inputs(run, capture)
     capture("dotnet-info", [dotnet, "--info"])
     capture("dotnet-runtimes", [dotnet, "--list-runtimes"])
-    archive = run / "R5-PACKAGE-CHECKSUMS.json"
-    if manifest is None:
-        capture("download-release-manifest", ["curl", "--fail", "--silent", "--show-error", "--location",
-                                               "--max-time", "45", "--retry", "2", "-o", str(archive), MANIFEST])
-    else:
-        shutil.copyfile(manifest, archive)
-    check(not any(Path(env[key]).exists() for key in ("NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH")),
-          "还原缓存起点应为空。")
+    caches = {key: {"path": env[key], "empty": not any(Path(env[key]).glob("*"))}
+              for key in ("NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH", "NUGET_PLUGINS_CACHE_PATH")}
+    check(all(row["empty"] for row in caches.values()), "还原缓存起点应为空。")
+    (run / "cold-caches.json").write_text(json.dumps(caches, indent=2) + "\n")
     artifacts = work / "artifacts"
-    args = [str(HERE / PROBE / f"{PROBE}.csproj"), "--artifacts-path", str(artifacts), "-p:R5Sample=true"]
-    capture("restore", [dotnet, "restore", *args, "--configfile", str(config)])
-    capture("build", [dotnet, "build", *args, "--no-restore", "-c", "Release"])
-    inventory = verify_graphs(run, work, artifacts, (MIGRATOR, PROBE), dotnet, capture)
+    args = [str(HERE / PROBE / f"{PROBE}.csproj"), "--artifacts-path", str(artifacts),
+            "--disable-build-servers", "-p:R5Sample=true", "-p:Configuration=Release"]
+    capture("restore", [dotnet, "restore", *args, "--configfile", str(config), "--no-http-cache", "--force",
+                        "-p:RestoreAdditionalProjectSources=", "-p:RestoreFallbackFolders=",
+                        "-p:RestoreAdditionalProjectFallbackFolders=", "-p:DisableImplicitNuGetFallbackFolder=true"])
+    capture("build", [dotnet, "build", *args, "--no-restore"])
+    inventory = verify_graphs(run, work, artifacts, (MIGRATOR, PROBE), dotnet, capture, package_inputs)
     run_databases(run, env, capture, artifacts, dotnet, inventory, run.name.removeprefix("run-"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--manifest", type=Path, help="使用已有的官方发行附件，仍校验其固定 SHA-256")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
+    inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
     dotnet = shutil.which(args.dotnet)
@@ -280,7 +314,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="r5-dbcontext-target.") as temp:
             work = Path(temp).resolve()
             (run / "workpath").write_text(str(work) + "\n")
-            validate(run, work, dotnet, args.manifest)
+            validate(run, work, dotnet, args.batch, args.manifest)
     except Exception as error:
         (run / "outcome.txt").write_text(f"failed: {error}\n")
         raise

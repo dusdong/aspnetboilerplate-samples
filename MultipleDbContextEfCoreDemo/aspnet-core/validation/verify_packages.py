@@ -1,4 +1,4 @@
-"""对账 R5 发行摘要、还原资产、入口依赖图与实际程序集。"""
+"""对账 R5 签后或冻结归档、还原资产、入口依赖图与实际程序集。"""
 
 from hashlib import sha256
 import json
@@ -9,19 +9,29 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 SOURCE = "https://api.nuget.org/v3/index.json"
-MANIFEST_SHA = "be08d2d354d71dcb09802f8161496f213ebdd257826ed5adbf6af77fe9000dd5"
+BATCH_SHA = "6b9f93d3d7495f7c3783740034c2fa6c33734099f4024781c57f3b20875138a6"
+PUBLIC_EVIDENCE_URL = (
+    "https://api.github.com/repos/dusdong/du.aspnetboilerplate/contents/docs/maintenance/r5-webhook-public-evidence/"
+)
+PUBLIC_EVIDENCE_REF = "cfb78d3f6dda8b209ad1f86193cfabb06c227a0f"
+PUBLIC_MANIFEST = "verified-downloads.json"
+PUBLIC_EVIDENCE = "package-evidence.json"
+PUBLIC_MANIFEST_SHA = "ed808d98bde4e4933b361932e486ce1ceeb1f5d31cf082b40abe84ad194c6911"
+PUBLIC_EVIDENCE_SHA = "c681ada0785365c4efd445bfccb71e06316771241f0ceb508c2e6d6648683e68"
 FRAMEWORK = {
-    "Du.Abp": "10.5.1",
-    "Du.Abp.AutoMapper": "10.5.2",
-    "Du.Abp.Castle.Log4Net": "10.5.1",
+    "Du.Abp": "10.5.4",
+    "Du.Abp.AutoMapper": "10.5.4",
+    "Du.Abp.Castle.Log4Net": "10.5.4",
     "Du.Abp.EntityFramework.Common": "10.5.1",
     "Du.Abp.EntityFrameworkCore": "10.5.1",
-    "Du.Abp.Zero.Common": "10.5.1",
-    "Du.Abp.ZeroCore": "10.5.1",
-    "Du.Abp.ZeroCore.EntityFrameworkCore": "10.5.1",
+    "Du.Abp.Zero.Common": "10.5.4",
+    "Du.Abp.ZeroCore": "10.5.4",
+    "Du.Abp.ZeroCore.EntityFrameworkCore": "10.5.4",
     "Du.AutoMapper": "14.0.1",
     "Du.AutoMapper.Collection": "11.0.1",
 }
+CORE_REFS = {"Du.Abp.AutoMapper", "Du.Abp.ZeroCore.EntityFrameworkCore"}
+LOGGING_REF = "Du.Abp.Castle.Log4Net"
 PROVIDER = {
     **{name: "10.0.15" for name in ("Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Abstractions",
                                      "Microsoft.EntityFrameworkCore.Relational", "Microsoft.EntityFrameworkCore.SqlServer")},
@@ -51,7 +61,74 @@ def digest(path):
 
 
 def normalized_range(value):
-    return re.sub(r",\s*\)$", ",)", value.replace(" ", ""))
+    return re.sub(r"^\[([^,]+),\1\]$", r"[\1]", value.replace(" ", ""))
+
+
+def read_public_manifest(manifest_path):
+    require(digest(manifest_path) == PUBLIC_MANIFEST_SHA, "公开签后清单的 SHA-256 不符。")
+    return read_json(manifest_path)
+
+
+def prepare_public(manifest, evidence_path, config):
+    require(digest(evidence_path) == PUBLIC_EVIDENCE_SHA, "公开逐包证据的 SHA-256 不符。")
+    evidence = read_json(evidence_path)
+    require(manifest["batchSha256"] == evidence["batchSha256"] == BATCH_SHA
+            and manifest["manifestSha256"] == evidence["releaseManifestSha256"]
+            and manifest["nugetSource"] == evidence["nugetSource"] == SOURCE
+            and evidence["verifiedDownloadsSha256"] == PUBLIC_MANIFEST_SHA,
+            "两份公开材料的发行清单、下载源或冻结批次关联不符。")
+    rows = {}
+    for name, version in FRAMEWORK.items():
+        manifest_row = manifest["packages"][name]
+        evidence_row = evidence["packages"][name]
+        frozen_sha = manifest_row["uploadSha256"] if version == "10.5.4" else manifest_row["downloadSha256"]
+        require(manifest_row["version"] == evidence_row["version"] == version
+                and manifest_row["downloadSha256"] == evidence_row["downloadSha256"]
+                and manifest_row["uploadSha256"] == evidence_row["uploadSha256"]
+                and frozen_sha == evidence_row["frozenMainSha256"],
+                f"{name} 的版本、签后下载或原冻结摘要不符。")
+        rows[name] = {"source": SOURCE, "sha256": manifest_row["downloadSha256"],
+                      "signedMembers": evidence_row["signedMembers"]}
+    config.write_text(f"""<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="{SOURCE}" />
+  </packageSources>
+  <fallbackPackageFolders><clear /></fallbackPackageFolders>
+</configuration>
+""")
+    return rows
+
+
+def prepare_batch(batch, config):
+    manifest_path = batch / "manifest.json"
+    require(digest(manifest_path) == BATCH_SHA, "本地冻结清单的 SHA-256 不符。")
+    manifest = read_json(manifest_path)
+    config_xml = ET.Element("configuration")
+    sources = ET.SubElement(config_xml, "packageSources")
+    ET.SubElement(sources, "clear")
+    ET.SubElement(ET.SubElement(config_xml, "fallbackPackageFolders"), "clear")
+    mapping = ET.SubElement(config_xml, "packageSourceMapping")
+    rows = {}
+    for key in ("candidates", "carry"):
+        folder = batch / key
+        ET.SubElement(sources, "add", key=key, value=str(folder))
+        source = ET.SubElement(mapping, "packageSource", key=key)
+        for name, version in FRAMEWORK.items():
+            main = manifest["packages"][name]["main"]
+            path = batch / main["file"]
+            if path.parent != folder:
+                continue
+            require(version == main["version"] and digest(path) == main["sha256"],
+                    f"{name} 冻结包的版本或 SHA-256 不符。")
+            rows[name] = {"source": str(folder), "sha256": main["sha256"]}
+            ET.SubElement(source, "package", pattern=name)
+    require(rows.keys() == FRAMEWORK.keys(), "冻结批次缺少样例框架包。")
+    ET.SubElement(sources, "add", key="nuget.org", value=SOURCE)
+    ET.SubElement(ET.SubElement(mapping, "packageSource", key="nuget.org"), "package", pattern="*")
+    ET.indent(config_xml)
+    ET.ElementTree(config_xml).write(config, encoding="utf-8", xml_declaration=True)
+    return rows
 
 
 def dependencies_for_asset(nuspec, folder):
@@ -66,10 +143,11 @@ def dependencies_for_asset(nuspec, folder):
     return {element.attrib["id"]: element.attrib["version"] for element in block.findall("{*}dependency")}
 
 
-def package_inventory(graph, work):
+def package_inventory(graph, work, batch_packages):
     restore = graph["project"]["restore"]
     cache = work / "packages"
-    require(list(restore["sources"]) == [SOURCE] and not restore.get("fallbackFolders")
+    sources = {SOURCE, *(row["source"] for row in batch_packages.values())}
+    require(set(restore["sources"]) == sources and not restore.get("fallbackFolders")
             and restore["configFilePaths"] == [str(work / "NuGet.Config")]
             and set(graph["packageFolders"]) == {str(cache)} and restore["originalTargetFrameworks"] == ["net10.0"],
             f"{restore['projectName']} 的源、缓存或目标框架不符。")
@@ -87,7 +165,8 @@ def package_inventory(graph, work):
         directory = cache / info["path"]
         path = directory / f"{name.lower()}.{version}.nupkg"
         metadata = read_json(directory / ".nupkg.metadata")
-        require(metadata["source"] == SOURCE and metadata["contentHash"] == info["sha512"],
+        expected_source = batch_packages.get(name, {}).get("source", SOURCE)
+        require(metadata["source"] == expected_source and metadata["contentHash"] == info["sha512"],
                 f"{identity} 缓存元数据来源或内容哈希不符。")
         packages[name] = {"version": version, "archive": str(path), "sha256": digest(path),
                           "metadata": metadata, "target": node}
@@ -174,7 +253,7 @@ def read_shared_runtime_assets(run):
     return shared_assets
 
 
-def inspect_entry(run, entry, graph, built, packages, manifest, paths, shared_assets):
+def inspect_entry(run, entry, graph, built, packages, batch_packages, paths, shared_assets):
     deps = read_json(built / f"{entry}.deps.json")
     target = deps["targets"][deps["runtimeTarget"]["name"]]
     reconciled = verify_runtime_dependencies(entry, graph, deps, shared_assets)
@@ -191,9 +270,7 @@ def inspect_entry(run, entry, graph, built, packages, manifest, paths, shared_as
     for name, version in expected.items():
         package = packages[name]
         if name in FRAMEWORK:
-            expected_sha = (manifest["packages"][name]["mainPackage"] if name in manifest["packages"]
-                            else manifest["carriedPackages"][name])["anonymousDownloadSha256"]
-            require(package["sha256"] == expected_sha, f"{name} 公开签后 SHA-256 不符。")
+            require(package["sha256"] == batch_packages[name]["sha256"], f"{name} 固定归档 SHA-256 不符。")
         node = package["target"]
         identity = f"{name}/{version}"
         entry_deps = target[identity]
@@ -225,6 +302,9 @@ def inspect_entry(run, entry, graph, built, packages, manifest, paths, shared_as
                 for asset in assets:
                     file = Path(package["archive"]).parent / asset
                     blob_sha = sha256(archive.read(asset)).hexdigest()
+                    members = batch_packages.get(name, {}).get("signedMembers")
+                    if members is not None:
+                        require(blob_sha == members.get(asset), f"{identity} 的选中资产与签后证据不同：{asset}。")
                     require(digest(file) == blob_sha, f"{identity} 的选中资产与 ZIP 不同：{asset}。")
                     details = {"kind": kind, "archiveMember": asset, "sha256": blob_sha, "packagePath": str(file)}
                     if kind != "compile":
@@ -233,21 +313,24 @@ def inspect_entry(run, entry, graph, built, packages, manifest, paths, shared_as
                         details.update(outputPath=str(output), depsMetadata=entry_deps[kind][asset])
                     selected[kind + "|" + asset] = details
                     paths.add(str(file))
-        rows[name] = {"identity": identity, "archiveSha256": package["sha256"],
+        rows[name] = {"identity": identity, "archiveSha256": package["sha256"], "source": package["metadata"]["source"],
                       "nuspecDependencies": declared, "prunedDependencies": pruned,
                       "selectedAssets": selected}
     return rows
 
 
-def verify_graphs(run, work, artifacts, entries, dotnet, capture):
-    manifest_path = run / "R5-PACKAGE-CHECKSUMS.json"
-    require(digest(manifest_path) == MANIFEST_SHA, "R5 公开校验附件的 SHA-256 不符。")
-    manifest = read_json(manifest_path)
+def verify_graphs(run, work, artifacts, entries, dotnet, capture, batch_packages):
     shared_assets = read_shared_runtime_assets(run)
     write_json(run / "shared-runtime-assets.json", shared_assets)
     graphs = run / "graphs"
     inventory = {}
     paths = set()
+    required_direct = {
+        "MultipleDbContextEfCoreDemo.Core": {name: "[10.5.4]" for name in CORE_REFS},
+        "MultipleDbContextEfCoreDemo.Migrator": {LOGGING_REF: "[10.5.4]"},
+        "MultipleDbContextEfCoreDemo.EntityFrameworkCore": {"Microsoft.EntityFrameworkCore.SqlServer": "[10.0.15]"}
+    }
+    direct = {}
     for folder in sorted((artifacts / "obj").iterdir()):
         assets = folder / "project.assets.json"
         if not assets.exists():
@@ -261,12 +344,21 @@ def verify_graphs(run, work, artifacts, entries, dotnet, capture):
             output = built / (folder.name + suffix)
             if output.exists():
                 shutil.copyfile(output, dest / output.name)
-        packages = package_inventory(graph, work)
+        packages = package_inventory(graph, work, batch_packages)
         write_json(dest / "package-inventory.json", packages)
+        if folder.name in required_direct:
+            deps = graph["project"]["frameworks"]["net10.0"]["dependencies"]
+            observed = {name: normalized_range(row["version"]) for name, row in deps.items()
+                        if name.startswith(("Abp", "Du.")) or name in required_direct[folder.name]}
+            require(observed == required_direct[folder.name], f"{folder.name} 的直接引用不符：{observed}。")
+            direct[folder.name] = observed
         if folder.name in entries:
-            inventory[folder.name] = inspect_entry(run, folder.name, graph, built, packages, manifest, paths, shared_assets)
+            inventory[folder.name] = inspect_entry(run, folder.name, graph, built, packages, batch_packages,
+                                                   paths, shared_assets)
 
     require(set(inventory) == set(entries), "未取得两个入口的依赖对账。")
+    require(direct.keys() == required_direct.keys(), "未取得完整的直接引用。")
+    write_json(run / "direct-references.json", direct)
     for entry in entries:
         dest = graphs / entry
         deps = read_json(dest / f"{entry}.deps.json")

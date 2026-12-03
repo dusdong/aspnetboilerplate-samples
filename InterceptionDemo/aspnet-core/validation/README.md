@@ -2,30 +2,79 @@
 
 定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的十个调用场景。它覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
 
-| 组合 | MSBuild 参数 | 需要的共享运行时 |
+| 组合 | 依赖 | 共享运行时 |
 | --- | --- | --- |
-| 原版 | 省略 | .NET 与 ASP.NET Core 8.0 |
-| R5 | `-p:R5Sample=true` | .NET 与 ASP.NET Core 10.0 |
+| 原版 | `net8.0`、ABP `9.0.0`，依赖来自 nuget.org | .NET 与 ASP.NET Core 8.0 |
+| R5 | `net10.0`、`R5Sample=true`，两个 Core 直接引用 `[10.5.4]` | .NET 与 ASP.NET Core 10.0 |
 
-使用 .NET SDK 10.0.404，从样例的 `aspnet-core` 目录执行下列 Bash 段。每组独立还原、构建和运行。任一步失败时，整段立即返回该步的非零退出码。若两组需要不同的运行时宿主，分别执行两次，每次只保留末尾对应的 `run_probe` 调用，并在首行用 `RUNTIME_DOTNET=/path/to/dotnet bash <<'BASH'` 指定该组的宿主。
+公开验收的两次还原都只使用 nuget.org。先在当前目录匿名取得两份固定签后材料并核对独立 SHA-256，再运行下方还原段。两份材料均关联同批冻结清单 `6b9f93d3d7495f7c3783740034c2fa6c33734099f4024781c57f3b20875138a6`。 [固定材料与复验说明](https://github.com/dusdong/du.aspnetboilerplate/tree/cfb78d3f6dda8b209ad1f86193cfabb06c227a0f/docs/maintenance/r5-webhook-public-evidence)
 
 ```bash
-bash <<'BASH'
 set -e
+signed="$(mktemp -d)"
+base=https://api.github.com/repos/dusdong/du.aspnetboilerplate/contents/docs/maintenance/r5-webhook-public-evidence
+ref=cfb78d3f6dda8b209ad1f86193cfabb06c227a0f
+for evidence in verified-downloads.json package-evidence.json; do
+  curl --fail --silent --show-error --location --retry 2 --connect-timeout 12 --max-time 30 \
+    --header 'Accept: application/vnd.github.raw+json' \
+    "$base/$evidence?ref=$ref" -o "$signed/$evidence"
+done
+(cd "$signed" && shasum -a 256 -c <<'SHA256'
+ed808d98bde4e4933b361932e486ce1ceeb1f5d31cf082b40abe84ad194c6911  verified-downloads.json
+c681ada0785365c4efd445bfccb71e06316771241f0ceb508c2e6d6648683e68  package-evidence.json
+SHA256
+)
+```
 
-run_probe() (
-  set -euo pipefail
-  project="$PWD/validation/InterceptionProbe/InterceptionProbe.csproj"
-  work="$(mktemp -d "${TMPDIR:-/tmp}/interception-probe.XXXXXXXX")"
-  trap 'rm -rf -- "$work"' EXIT
-  export NUGET_PACKAGES="$work/packages" NUGET_HTTP_CACHE_PATH="$work/http-cache"
-  export NUGET_SCRATCH="$work/nuget-scratch" DOTNET_CLI_HOME="$work/dotnet-cli"
-  export DOTNET_ROLL_FORWARD=LatestPatch
-  cd "$work"
-  cat > global.json <<'EOF'
-{"sdk":{"version":"10.0.404","rollForward":"disable"}}
-EOF
-  cat > NuGet.Config <<'EOF'
+如需复验本地候选，使用制备方交接的完整 `frozen-10.5.4` 目录。在 [Du ASP.NET Boilerplate 主仓](https://github.com/dusdong/du.aspnetboilerplate)的普通克隆根目录生成冻结源配置。路径使用绝对路径，配置目录需事先存在。其他包继续从 nuget.org 还原。
+
+```bash
+batch=/绝对路径/frozen-10.5.4
+config=/绝对路径/interception-r5.NuGet.Config
+sha=6b9f93d3d7495f7c3783740034c2fa6c33734099f4024781c57f3b20875138a6
+PYTHONPATH="$PWD/eng" python3 -B - "$batch" "$config" "$sha" <<'PY'
+from pathlib import Path
+import sys
+
+from r5_webhook_candidate import nuget_config
+from r5_webhook_release_batch import verify_batch
+
+batch, config = (Path(arg).resolve() for arg in sys.argv[1:3])
+packages = verify_batch(batch, sys.argv[3])["packages"]
+nuget_config(config, [
+    (folder, batch / folder, [name for name, row in packages.items()
+                              if Path(row["main"]["file"]).parts[0] == folder])
+    for folder in ("candidates", "carry")
+])
+PY
+```
+
+用 .NET SDK 10.0.404 从 Samples 的 `InterceptionDemo/aspnet-core` 目录执行下方 Bash 段两次。第一次用 `original` 和新的 `PROBE_EVIDENCE` 目录。第二次把首行的 `original` 改为 `r5`，并为 `PROBE_EVIDENCE` 使用另一个新目录。公开复跑时两次均清除 `R5_NUGET_CONFIG`。仅复验本地候选时，为 R5 设置 `R5_NUGET_CONFIG` 指向上一步生成的配置。若 SDK 的 dotnet 宿主找不到 .NET 8 共享运行时，为原版另设 `RUNTIME_DOTNET` 指向可用的宿主。
+
+```bash
+bash -s -- original <<'BASH'
+set -euo pipefail
+project="$PWD/validation/InterceptionProbe/InterceptionProbe.csproj"
+mkdir "${PROBE_EVIDENCE:?请为本次运行设置新的回执目录}"
+evidence="$(cd "$PROBE_EVIDENCE" && pwd -P)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/interception-probe.XXXXXXXX")"
+work="$(cd "$work" && pwd -P)"
+trap 'rm -rf -- "$work"; test ! -e "$work"' EXIT
+export NUGET_PACKAGES="$work/packages" NUGET_HTTP_CACHE_PATH="$work/http-cache"
+export NUGET_SCRATCH="$work/nuget-scratch" DOTNET_CLI_HOME="$work/dotnet-cli"
+export NUGET_PLUGINS_CACHE_PATH="$work/plugins" DOTNET_ROLL_FORWARD=LatestPatch
+runtime="${RUNTIME_DOTNET:-dotnet}"
+args=()
+case "$1" in
+  original) ;;
+  r5) args=(-p:R5Sample=true) ;;
+  *) exit 2 ;;
+esac
+
+if [[ "$1" == r5 && -n "${R5_NUGET_CONFIG:-}" ]]; then
+  cp "$R5_NUGET_CONFIG" "$evidence/NuGet.Config"
+else
+  cat > "$evidence/NuGet.Config" <<'XML'
 <configuration>
   <packageSources>
     <clear />
@@ -33,22 +82,50 @@ EOF
   </packageSources>
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
-EOF
-  dotnet restore "$project" --artifacts-path "$work/artifacts" --configfile "$work/NuGet.Config" \
-    --source https://api.nuget.org/v3/index.json --packages "$NUGET_PACKAGES" \
-    --no-http-cache --force --disable-build-servers -p:Configuration=Release \
-    -p:RestoreAdditionalProjectSources= -p:RestoreFallbackFolders= \
-    -p:RestoreAdditionalProjectFallbackFolders= -p:DisableImplicitNuGetFallbackFolder=true "$@"
-  dotnet build "$project" --artifacts-path "$work/artifacts" --configuration Release \
-    --no-restore --disable-build-servers "$@"
-  "${RUNTIME_DOTNET:-dotnet}" "$work/artifacts/bin/InterceptionProbe/release/InterceptionProbe.dll"
-)
+XML
+fi
 
-run_probe                     # 原版
-run_probe -p:R5Sample=true    # 公开 R5
+cd "$work"
+printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
+cp global.json "$evidence/"
+for cache in "$NUGET_PACKAGES" "$NUGET_HTTP_CACHE_PATH" "$NUGET_PLUGINS_CACHE_PATH"; do
+  test ! -e "$cache"
+  printf 'empty\t%s\n' "$cache" >> "$evidence/cold-caches.tsv"
+done
+
+capture() {
+  local stage="$1" status=0
+  shift
+  printf '%s\t%q' "$stage" "$PWD" >> "$evidence/commands.log"
+  printf ' %q' "$@" >> "$evidence/commands.log"
+  printf '\n' >> "$evidence/commands.log"
+  "$@" > "$evidence/$stage.log" 2>&1 || status=$?
+  printf '%s\t%s\n' "$stage" "$status" >> "$evidence/exits.tsv"
+  return "$status"
+}
+
+capture sdk dotnet --info
+capture runtimes "$runtime" --list-runtimes
+capture restore dotnet restore "$project" --artifacts-path "$work/artifacts" \
+  --configfile "$evidence/NuGet.Config" --packages "$NUGET_PACKAGES" \
+  --no-http-cache --force --disable-build-servers -p:Configuration=Release \
+  -p:RestoreAdditionalProjectSources= -p:RestoreFallbackFolders= \
+  -p:RestoreAdditionalProjectFallbackFolders= -p:DisableImplicitNuGetFallbackFolder=true \
+  ${args[@]+"${args[@]}"}
+capture build dotnet build "$project" --artifacts-path "$work/artifacts" --configuration Release \
+  --no-restore --disable-build-servers ${args[@]+"${args[@]}"}
+for graph in "$work"/artifacts/obj/*/project.assets.json; do
+  name="$(basename "$(dirname "$graph")")"
+  cp "$graph" "$evidence/$name.project.assets.json"
+done
+output="$work/artifacts/bin/InterceptionProbe/release"
+cp "$output/InterceptionProbe.deps.json" "$output/InterceptionProbe.runtimeconfig.json" "$evidence/"
+capture probe "$runtime" "$output/InterceptionProbe.dll"
 BASH
 ```
 
-验收时逐组核对 `case` 原始记录。每组的十个约定场景各应有且仅有一条 `PASS`，两组合计二十条。每组的 `summary` 应报告 `executed=10`、`passed=10`、`failed=0`。探针分别检查场景覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
+验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=10`、`passed=10`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
 
-每条 `event` 带有用例和方法标识，`assembly` 行记录进程实际加载的程序集身份、路径、摘要和目标框架。两次运行的计时数值和异常标记会变化，异常标记应在同一调用的目标和调用方记录中保持一致。
+保存两个入口各自的依赖图和 Release 依赖清单。R5 入口使用五个本轮维护包和四个沿用包。公开验收用 `verified-downloads.json` 的实际下载 SHA-256、`package-evidence.json` 的所选成员 SHA-256 对账，本地候选验收用冻结清单的版本和归档 SHA-256 对账。核对参照程序集和运行时 DLL 的包内成员、Release 输出与 `assembly` 行记录的实际核心路径和 SHA-256。命令结束前需要取证的缓存和 Release 实物可在 `capture probe` 后复制到独立回执目录，临时工作目录将在退出时回收。
+
+每条 `event` 带有用例和方法标识。两次运行的计时数值和异常标记会变化，同一调用的异常标记应在目标和调用方记录中保持一致。

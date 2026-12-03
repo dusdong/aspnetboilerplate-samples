@@ -17,7 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Condition="'$(R5Sample)' != 'true'" Include="Abp.Castle.Log4Net" Version="9.3.0" />
-    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.Castle.Log4Net" Version="[10.5.1]" />
+    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.Castle.Log4Net" Version="[10.5.4]" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MultipleDbContextEfCoreDemo.Core\MultipleDbContextEfCoreDemo.Core.csproj" />

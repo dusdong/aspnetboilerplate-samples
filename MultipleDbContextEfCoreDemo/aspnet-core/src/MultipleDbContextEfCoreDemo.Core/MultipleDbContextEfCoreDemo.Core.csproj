@@ -19,7 +19,7 @@
     <PackageReference Condition="'$(R5Sample)' != 'true'" Include="Abp.AutoMapper" Version="9.3.0" />
     <PackageReference Condition="'$(R5Sample)' != 'true'" Include="Abp.ZeroCore.EntityFrameworkCore" Version="9.3.0" />
     <PackageReference Include="Castle.Windsor.MsDependencyInjection" Version="4.1.0" />
-    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.AutoMapper" Version="[10.5.2]" />
-    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.ZeroCore.EntityFrameworkCore" Version="[10.5.1]" />
+    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.AutoMapper" Version="[10.5.4]" />
+    <PackageReference Condition="'$(R5Sample)' == 'true'" Include="Du.Abp.ZeroCore.EntityFrameworkCore" Version="[10.5.4]" />
   </ItemGroup>
 </Project>
