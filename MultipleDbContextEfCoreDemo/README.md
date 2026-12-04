@@ -60,6 +60,16 @@ python3 -B aspnet-core/validation/test_db07_verifier.py -v
 
 完整回执应汇总三方角色、列表和更新结果，以及四个阶段的 SQL 读数。两个反例分别删除租户 B 的首次列表观测和 `after-b-to-a` 阶段的 B 角色行。前者应指出租户 B 的 `list`，后者应指出该阶段及缺少的角色 ID 或唯一标记。三例均符合预期时退出 `0`，任一判定或诊断不符时退出非零。现场角色隔离按上文 `verify-r5.py --mode db07 --output` 命令复跑。
 
+### 审计参数回执离线回归
+
+在普通 Samples 克隆的 `MultipleDbContextEfCoreDemo` 目录，用 Python 3.9+ 的标准库执行以下命令。
+
+```sh
+python3 -E -S -B aspnet-core/validation/test_audit_parameters.py -v
+```
+
+四例逐名调用 SQL 实跑使用的参数核验器。完整回执应返回两条归属正确的记录。另三例各自只删除一行、替换超长记录中保留的一个 ASCII 字符，或改动一行的用户 ID，并核对具体拒绝原因。四例均通过时命令退出 `0`。[历史列的 SQL 复跑](#审计参数在-default-历史列中的存储)
+
 ## How To Run
 
 * Open project in Visual Studio 2017+.
