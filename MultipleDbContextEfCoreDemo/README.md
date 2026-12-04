@@ -119,3 +119,15 @@ python3 -B aspnet-core/validation/verify-r5.py --mode audit-rollback --output /�
 ```sh
 python3 -E -S -B aspnet-core/validation/test_audit_rollback.py -v
 ```
+
+### 两租户的成功与回滚审计
+
+在本样例目录执行以下命令。需要 Python 3、.NET SDK 10.0.404、Docker 及上述固定摘要的 SQL Server 2022 镜像，且能够下载公开 R5 签后材料和 NuGet 包。
+
+```sh
+python3 -B aspnet-core/validation/verify-r5.py --mode tenant-audit --output /绝对路径/双租户审计回执
+```
+
+本模式冷还原公开包并以 Release 构建。迁移后，探针经租户服务创建使用共享 Default 库的租户 B，通过 Identity 读取默认租户 A 和新租户 B 的管理员。独立 SQL 同时读取两组实际身份和本轮标记的空基线。随后依次执行 A 成功、B 成功、A 回滚、B 回滚。四次均经 `AuditedPersonService.WriteAsync`，事务内按 ID 和标记读取 Person，调用结束并释放作用域后再从新连接读取业务行和审计行。
+
+每轮输出保留在 `run-*` 下。`assertions.json` 列出每笔调用的会话、事务内读数、唯一终态、最终业务行及审计行。`tenant-audit-sql-*.log` 保留各阶段独立 SQL，`tenant-audit-wrong-owner.log` 是只更换最后一条失败审计租户和用户的副本，诊断在 `tenant-audit-wrong-owner-check.log`，该步骤应退出 1，正式命令应退出 0。复核已有原件时可运行 `python3 -B aspnet-core/validation/verify_tenant_audit.py <run目录> <Default库名> <本轮标记前缀> <最终SQL快照路径>`。本结果用于判断审计行的租户与用户归属，Person 以 ID 和标记对账。

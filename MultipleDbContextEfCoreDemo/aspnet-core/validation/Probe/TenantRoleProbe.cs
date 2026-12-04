@@ -35,33 +35,7 @@ internal sealed class TenantRoleProbe(IIocManager ioc, string connectionString, 
     private async Task Run()
     {
         Check((marker + "-host").Length <= AbpRoleBase.MaxNameLength, "DB-07 本轮标记超出样例角色名称长度限制。");
-        var tenantA = await InScope(null, null, async () =>
-        {
-            using var tenants = ioc.ResolveAsDisposable<IRepository<Tenant>>();
-            var tenant = await tenants.Object.SingleAsync(t => t.TenancyName == AbpTenantBase.DefaultTenantName);
-            Check(tenant.IsActive && string.IsNullOrEmpty(tenant.ConnectionString), "默认租户 A 必须使用共享库。");
-            return tenant.Id;
-        });
-        var host = await FindAdministrator("host", null);
-        var tenantName = "db07-" + Guid.NewGuid().ToString("N");
-        var tenantB = await InScope(host.TenantId, host.UserId, async () =>
-        {
-            await CheckPermission(PermissionNames.Pages_Tenants);
-            using var tenants = ioc.ResolveAsDisposable<ITenantAppService>();
-            return await tenants.Object.CreateAsync(new CreateTenantDto
-            {
-                TenancyName = tenantName,
-                Name = tenantName,
-                AdminEmailAddress = "db07-admin@example.invalid",
-                IsActive = true
-            });
-        });
-        Check(tenantB.Id > 0 && tenantB.Id != tenantA && tenantB.TenancyName == tenantName && tenantB.IsActive,
-            "通过租户服务创建共享库租户 B 失败。");
-        Emit("db07-tenant-created", new { tenantId = tenantB.Id, tenantB.TenancyName });
-
-        var administrators = new[] { host, await FindAdministrator("a", tenantA), await FindAdministrator("b", tenantB.Id) };
-        Check(administrators.Select(admin => admin.UserId).Distinct().Count() == 3, "三个管理员应有不同的用户 ID。");
+        var administrators = await PrepareAdministrators("db07");
         var roles = new RoleDto[administrators.Length];
         for (var i = 0; i < administrators.Length; i++)
         {
@@ -99,6 +73,44 @@ internal sealed class TenantRoleProbe(IIocManager ioc, string connectionString, 
         await VerifyInvisibleUpdate(administrators[2], roles[1]);
         await VerifySql("after-b-to-a", administrators, roles, baseline);
         Emit("db07-complete", new { database, marker, scenarios = 4 });
+    }
+
+    internal async Task PrepareAuditTenants()
+    {
+        var administrators = await PrepareAdministrators("tenant-audit");
+        Emit("tenant-audit-administrators", administrators.Where(admin => admin.TenantId.HasValue));
+    }
+
+    private async Task<Administrator[]> PrepareAdministrators(string scenario)
+    {
+        var tenantA = await InScope(null, null, async () =>
+        {
+            using var tenants = ioc.ResolveAsDisposable<IRepository<Tenant>>();
+            var tenant = await tenants.Object.SingleAsync(t => t.TenancyName == AbpTenantBase.DefaultTenantName);
+            Check(tenant.IsActive && string.IsNullOrEmpty(tenant.ConnectionString), "默认租户 A 必须使用共享库。");
+            return tenant.Id;
+        });
+        var host = await FindAdministrator("host", null);
+        var tenantName = scenario + "-" + Guid.NewGuid().ToString("N");
+        var tenantB = await InScope(host.TenantId, host.UserId, async () =>
+        {
+            await CheckPermission(PermissionNames.Pages_Tenants);
+            using var tenants = ioc.ResolveAsDisposable<ITenantAppService>();
+            return await tenants.Object.CreateAsync(new CreateTenantDto
+            {
+                TenancyName = tenantName,
+                Name = tenantName,
+                AdminEmailAddress = $"{scenario}-admin@example.invalid",
+                IsActive = true
+            });
+        });
+        Check(tenantB.Id > 0 && tenantB.Id != tenantA && tenantB.TenancyName == tenantName && tenantB.IsActive,
+            "通过租户服务创建共享库租户 B 失败。");
+        Emit(scenario + "-tenant-created", new { tenantId = tenantB.Id, tenantB.TenancyName });
+
+        var administrators = new[] { host, await FindAdministrator("a", tenantA), await FindAdministrator("b", tenantB.Id) };
+        Check(administrators.Select(admin => admin.UserId).Distinct().Count() == 3, "三个管理员应有不同的用户 ID。");
+        return administrators;
     }
 
     private async Task<Administrator> FindAdministrator(string side, int? tenantId) =>

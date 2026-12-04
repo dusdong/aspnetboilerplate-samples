@@ -39,7 +39,7 @@ def capture_inputs(run, capture):
     for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "Probe/TenantRoleProbe.cs",
                  "Probe/AuditParameterProbe.cs", "audit-parameters.sql", "verify_audit_parameters.py", "snapshot.sql",
                  "Probe/AuditRollbackProbe.cs", "audit-rollback.sql", "verify_audit_rollback.py",
-                 "verify-r5.py", "verify_packages.py", "../../README.md",
+                 "tenant-audit-owners.sql", "verify_tenant_audit.py", "verify-r5.py", "verify_packages.py", "../../README.md",
                  "../src/MultipleDbContextEfCoreDemo.Core/MultipleDbContextEfCoreDemo.Core.csproj",
                  "../src/MultipleDbContextEfCoreDemo.Migrator/MultipleDbContextEfCoreDemo.Migrator.csproj",
                  "../src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/MultipleDbContextEfCoreDemo.EntityFrameworkCore.csproj",
@@ -374,6 +374,46 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
         for kind, rows in first.items():
             verify_database(rows, migration_ids[kind], kind, None)
 
+        if mode == "tenant-audit":
+            from verify_tenant_audit import SCENARIOS, read_administrators, swap_failed_owner
+
+            database = databases["Default"]
+            query = (f':setvar Marker "{marker}"\n' + (HERE / "audit-rollback.sql").read_text()
+                     + (HERE / "tenant-audit-owners.sql").read_text())
+            (run / "tenant-audit.sql").write_text(query)
+
+            def tenant_sql(stage):
+                capture("tenant-audit-sql-" + stage, [*sqlcmd, database], data=query, input_label="tenant-audit.sql")
+
+            def tenant_probe(label, *args):
+                code, log = run_entry(label, PROBE, "tenant-audit", *args)
+                check(code == 0, f"{label} 退出 {code}。")
+                verify_loaded(run, label, inventory[PROBE])
+                return log
+
+            setup = tenant_probe("tenant-audit-prepare", "prepare")
+            _, owners = read_administrators(setup)
+            tenant_sql("before")
+            for side, outcome in SCENARIOS:
+                key = f"{side}-{outcome}"
+                tenant_probe("tenant-audit-probe-" + key, side, outcome, *owners[side])
+                tenant_sql(key)
+
+            verify = [sys.executable, "-B", str(HERE / "verify_tenant_audit.py"), str(run), database, marker]
+            final = run / "tenant-audit-sql-b-rollback.log"
+            _, checked = capture("tenant-audit-check", [*verify, str(final)])
+            report = json.loads(checked)
+            tag = marker + "-b-rollback"
+            wrong = run / "tenant-audit-wrong-owner.log"
+            wrong.write_text(swap_failed_owner(final.read_text(), tag, owners["b"], owners["a"]))
+            _, diagnosis = capture("tenant-audit-wrong-owner-check", [*verify, str(wrong)], expected=1)
+            expected, actual = owners["b"], owners["a"]
+            check(f"{tag} 审计身份不符：期望租户 {expected[0]}、用户 {expected[1]}，"
+                  f"实际租户 {actual[0]}、用户 {actual[1]}。" in diagnosis, "错归属副本没有命中预期诊断。")
+            report["migrationCounts"] = {kind: len(ids) for kind, ids in migration_ids.items()}
+            (run / "assertions.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+            return
+
         if mode == "audit-rollback":
             database = databases["Default"]
             query = f':setvar Marker "{marker}"\n' + (HERE / "audit-rollback.sql").read_text()
@@ -551,12 +591,12 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
     inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
-    parser.add_argument("--mode", choices=("db05", "db07", "audit", "audit-rollback"), default="db05",
-                        help="db05 验证双库仓储，db07 验证角色隔离，audit 验证审计参数边界，audit-rollback 验证业务回滚与失败审计")
+    parser.add_argument("--mode", choices=("db05", "db07", "audit", "audit-rollback", "tenant-audit"), default="db05",
+                        help="db05 验证双库仓储，db07 验证角色隔离，audit 验证审计参数边界，audit-rollback 验证业务回滚与失败审计，tenant-audit 验证两租户审计归属")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
     if args.mode != "db05" and args.batch is not None:
-        parser.error("角色隔离和审计参数验收使用公开包。")
+        parser.error("角色隔离和审计验收使用公开包。")
     dotnet = shutil.which(args.dotnet)
     check(dotnet is not None, "未找到 dotnet。")
     dotnet = str(Path(dotnet).resolve())

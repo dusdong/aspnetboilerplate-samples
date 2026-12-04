@@ -61,8 +61,11 @@ internal static class AuditRollbackProbe
     public static async Task Run(IIocManager ioc, string connectionString, string database, string prefix, string scenario)
     {
         var (tenantId, userId) = await AuditParameterProbe.ReadSeedAdministrator(connectionString, database);
-        var marker = $"{prefix}-{scenario}";
-        var fail = scenario == "rollback";
+        await RunCall(ioc, database, $"{prefix}-{scenario}", scenario == "rollback", tenantId, userId);
+    }
+
+    internal static async Task RunCall(IIocManager ioc, string database, string marker, bool fail, int tenantId, long userId)
+    {
         ioc.IocContainer.Register(Component.For<IAuditedPersonService>().ImplementedBy<AuditedPersonService>());
         using var scope = ioc.IocContainer.BeginScope();
         using var session = ioc.ResolveAsDisposable<IAbpSession>();
