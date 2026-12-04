@@ -12,7 +12,7 @@ using InterceptionProbe;
 
 Console.WriteLine($"environment\t{RuntimeInformation.FrameworkDescription}\t{RuntimeInformation.OSDescription}\t{RuntimeInformation.ProcessArchitecture}");
 var calls = new ProbeCalls();
-// 独立核对交付版 5598ef6 的场景标识与本次调度的实际记录。
+// 独立核对约定场景标识与本次调度的实际记录。
 var expectedCases = new HashSet<string>(StringComparer.Ordinal)
 {
     "INT-01-target",
@@ -24,7 +24,8 @@ var expectedCases = new HashSet<string>(StringComparer.Ordinal)
     "INT-04-generic-action-first",
     "INT-05-sync-fault",
     "INT-05-task-fault",
-    "INT-05-generic-fault"
+    "INT-05-generic-fault",
+    "INT-08-overlapping-generic-calls"
 };
 var caseRuns = new Dictionary<string, int>(StringComparer.Ordinal);
 var passed = 0;
@@ -95,6 +96,8 @@ try
         trace => VerifyTask(trace, target.Object.ActAsync, Completion.TargetFault));
     await Run("INT-05-generic-fault", nameof(IProbeService.ReadAsync),
         trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.TargetFault));
+    await Run("INT-08-overlapping-generic-calls", nameof(IProbeService.ReadAsync),
+        trace => VerifyOverlappingCalls(trace, target.Object.ReadAsync));
 }
 catch (Exception exception)
 {
@@ -193,6 +196,51 @@ static Task VerifyGenericTask(CallTrace trace, Func<Task<int>> invoke, Completio
     var source = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     return VerifyAsync(trace, invoke, source.Task, () => source.SetResult(ProbeService.ExpectedValue),
         source.SetException, completion, async proxy => await (Task<int>)proxy);
+}
+
+async Task VerifyOverlappingCalls(CallTrace scenario, Func<Task<int>> invoke)
+{
+    // 两个调用共用已绑定的代理方法，各自控制原任务与后置动作的延续。
+    ConcurrentCall Start(string marker, int expectedValue)
+    {
+        var source = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var trace = new CallTrace($"{scenario.Id}/{marker}", scenario.Method) { Original = source.Task };
+        var context = new ControlledContext();
+        calls.Current = trace;
+        var proxy = context.Invoke(invoke);
+        trace.Add("caller-received-task", $"original={source.Task.Status}, proxy={proxy.Status}");
+        trace.Expect("target-start", "action-start", "caller-received-task");
+        Check(!ReferenceEquals(source.Task, proxy), $"{trace.Id} 应取得独立的代理任务。");
+        return new ConcurrentCall(trace, source, proxy, context, expectedValue);
+    }
+
+    static async Task<int> Finish(ConcurrentCall call, int targetValue)
+    {
+        call.Source.SetResult(targetValue);
+        call.Trace.Add("target-terminal", $"original={call.Source.Task.Status}, value={targetValue}");
+        Check(!call.Proxy.IsCompleted, $"{call.Trace.Id} 的代理任务应等待本次后置动作。");
+        await call.Context.DispatchUntilAsync(call.Proxy);
+        var actual = await call.Proxy;
+        call.Trace.Add("caller-completed", $"proxy={call.Proxy.Status}, value={actual}");
+        Check(actual == call.ExpectedValue, $"{call.Trace.Id} 预期返回 {call.ExpectedValue}，实得 {actual}。");
+        call.Trace.Expect("target-start", "action-start", "caller-received-task", "target-terminal",
+            "action-end", "timing", "caller-completed");
+        return actual;
+    }
+
+    var a = Start("A", expectedValue: 41);
+    var b = Start("B", expectedValue: 82);
+    calls.Current = scenario;
+    scenario.Add("both-entered", $"A.original={a.Source.Task.Status}, A.proxy={a.Proxy.Status}, " +
+        $"B.original={b.Source.Task.Status}, B.proxy={b.Proxy.Status}");
+    Check(!a.Source.Task.IsCompleted && !a.Proxy.IsCompleted && !b.Source.Task.IsCompleted && !b.Proxy.IsCompleted,
+        "A、B 进入目标后，四个任务都应待完成。");
+
+    var resultB = await Finish(b, targetValue: 82);
+    scenario.Add("B-returned-before-A", $"B.value={resultB}, A.original={a.Source.Task.Status}, A.proxy={a.Proxy.Status}");
+    Check(!a.Source.Task.IsCompleted && !a.Proxy.IsCompleted, "读回 B 时 A 的原任务和代理任务都应待完成。");
+    a.Trace.Expect("target-start", "action-start", "caller-received-task");
+    await Finish(a, targetValue: 41);
 }
 
 static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original, Action complete,
@@ -319,3 +367,5 @@ enum Completion
     ActionFirst,
     TargetFault
 }
+
+record ConcurrentCall(CallTrace Trace, TaskCompletionSource<int> Source, Task<int> Proxy, ControlledContext Context, int ExpectedValue);

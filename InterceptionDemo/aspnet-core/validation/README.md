@@ -1,6 +1,6 @@
 # 默认计时拦截器验收
 
-定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的十个调用场景。它覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
+定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的原十个场景和 INT-08 并发隔离场景。原十例覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
 
 | 组合 | 依赖 | 共享运行时 |
 | --- | --- | --- |
@@ -124,8 +124,10 @@ capture probe "$runtime" "$output/InterceptionProbe.dll"
 BASH
 ```
 
-验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=10`、`passed=10`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
+验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十一个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=11`、`passed=11`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十一个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
 
 保存两个入口各自的依赖图和 Release 依赖清单。R5 入口使用五个本轮维护包和四个沿用包。公开验收用 `verified-downloads.json` 的实际下载 SHA-256、`package-evidence.json` 的所选成员 SHA-256 对账，本地候选验收用冻结清单的版本和归档 SHA-256 对账。核对参照程序集和运行时 DLL 的包内成员、Release 输出与 `assembly` 行记录的实际核心路径和 SHA-256。命令结束前需要取证的缓存和 Release 实物可在 `capture probe` 后复制到独立回执目录，临时工作目录将在退出时回收。
 
 每条 `event` 带有用例和方法标识。两次运行的计时数值和异常标记会变化，同一调用的异常标记应在目标和调用方记录中保持一致。
+
+在 `INT-08-overlapping-generic-calls` 中，同一代理依次调用两次 `ReadAsync`，各自带有 `/A` 或 `/B` 标记。`both-entered` 记录四个待决任务。先释放 B 并读回 82，在 `B-returned-before-A` 核对 A 的原任务和代理任务仍待完成，再释放 A 并读回 41。各自的目标进入、后置动作起止、成功计时与调用方返回均须按约定顺序出现一次。
