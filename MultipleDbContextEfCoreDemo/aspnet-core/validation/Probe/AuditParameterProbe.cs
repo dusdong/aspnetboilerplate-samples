@@ -23,25 +23,7 @@ internal static class AuditParameterProbe
 {
     public static async Task Run(IIocManager ioc, string connectionString, string database, string marker)
     {
-        int tenantId;
-        long userId;
-        using (var connection = new SqlConnection(connectionString))
-        {
-            await connection.OpenAsync();
-            using var command = connection.CreateCommand();
-            command.CommandText = """
-                SELECT DB_NAME(), t.Id, u.Id
-                FROM dbo.AbpTenants t JOIN dbo.AbpUsers u ON u.TenantId = t.Id
-                WHERE t.TenancyName = N'Default' AND u.UserName = N'admin'
-                  AND t.IsActive = 1 AND u.IsActive = 1 AND t.IsDeleted = 0 AND u.IsDeleted = 0
-                """;
-            using var rows = await command.ExecuteReaderAsync();
-            Check(await rows.ReadAsync() && rows.GetString(0) == database, "Default 库缺少种子租户管理员。");
-            tenantId = rows.GetInt32(1);
-            userId = rows.GetInt64(2);
-            Check(!await rows.ReadAsync(), "Default 租户管理员不唯一。");
-        }
-
+        var (tenantId, userId) = await ReadSeedAdministrator(connectionString, database);
         ioc.IocContainer.Register(Component.For<IAuditParameterService>().ImplementedBy<AuditParameterService>());
         using var scope = ioc.IocContainer.BeginScope();
         using var session = ioc.ResolveAsDisposable<IAbpSession>();
@@ -68,5 +50,24 @@ internal static class AuditParameterProbe
             Check(result == value, $"{tag} 业务返回值不符。");
             Emit("audit-result", new { tag, result });
         }
+    }
+
+    internal static async Task<(int TenantId, long UserId)> ReadSeedAdministrator(string connectionString, string database)
+    {
+        using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DB_NAME(), t.Id, u.Id
+            FROM dbo.AbpTenants t JOIN dbo.AbpUsers u ON u.TenantId = t.Id
+            WHERE t.TenancyName = N'Default' AND u.UserName = N'admin'
+              AND t.IsActive = 1 AND u.IsActive = 1 AND t.IsDeleted = 0 AND u.IsDeleted = 0
+            """;
+        using var rows = await command.ExecuteReaderAsync();
+        Check(await rows.ReadAsync() && rows.GetString(0) == database, "Default 库缺少种子租户管理员。");
+        var tenantId = rows.GetInt32(1);
+        var userId = rows.GetInt64(2);
+        Check(!await rows.ReadAsync(), "Default 租户管理员不唯一。");
+        return (tenantId, userId);
     }
 }

@@ -38,6 +38,7 @@ def capture_inputs(run, capture):
     capture("samples-diff", ["git", "-C", str(SAMPLE), "diff", "--binary", "HEAD", "--", "."])
     for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "Probe/TenantRoleProbe.cs",
                  "Probe/AuditParameterProbe.cs", "audit-parameters.sql", "verify_audit_parameters.py", "snapshot.sql",
+                 "Probe/AuditRollbackProbe.cs", "audit-rollback.sql", "verify_audit_rollback.py",
                  "verify-r5.py", "verify_packages.py", "../../README.md",
                  "../src/MultipleDbContextEfCoreDemo.Core/MultipleDbContextEfCoreDemo.Core.csproj",
                  "../src/MultipleDbContextEfCoreDemo.Migrator/MultipleDbContextEfCoreDemo.Migrator.csproj",
@@ -373,6 +374,35 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
         for kind, rows in first.items():
             verify_database(rows, migration_ids[kind], kind, None)
 
+        if mode == "audit-rollback":
+            database = databases["Default"]
+            query = f':setvar Marker "{marker}"\n' + (HERE / "audit-rollback.sql").read_text()
+            def read_sql(stage):
+                capture("rollback-sql-" + stage, [*sqlcmd, database], data=query, input_label="audit-rollback.sql")
+
+            read_sql("before")
+            for scenario in ("commit", "rollback"):
+                label = "probe-" + scenario
+                code, _ = run_entry(label, PROBE, "audit-rollback", scenario)
+                read_sql(scenario)
+                check(code == 0, f"{scenario} 受审 Person 调用失败。")
+                verify_loaded(run, label, inventory[PROBE])
+
+            verify = [sys.executable, "-B", str(HERE / "verify_audit_rollback.py"), database, marker,
+                      str(run / "rollback-sql-before.log"), str(run / "rollback-sql-commit.log")]
+            logs = [str(run / "probe-commit.log"), str(run / "probe-rollback.log")]
+            final = run / "rollback-sql-rollback.log"
+            _, output = capture("rollback-check", [*verify, str(final), *logs])
+            report = json.loads(output)
+            missing = run / "rollback-missing-audit.log"
+            missing.write_text("\n".join(line for line in final.read_text().splitlines()
+                                         if not (line.startswith("AUDIT|") and marker + "-rollback" in line)) + "\n")
+            _, negative = capture("rollback-missing-check", [*verify, str(missing), *logs], expected=1)
+            check(f"{marker}-rollback 应有一条审计记录，实得 0 条。" in negative, "缺少失败审计的反例未命中预期断言。")
+            report["migrationCounts"] = {kind: len(ids) for kind, ids in migration_ids.items()}
+            (run / "assertions.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+            return
+
         if mode == "audit":
             database = databases["Default"]
             query = (HERE / "audit-parameters.sql").read_text()
@@ -521,8 +551,8 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
     inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
-    parser.add_argument("--mode", choices=("db05", "db07", "audit"), default="db05",
-                        help="db05 验证双库仓储，db07 验证角色隔离，audit 验证旧库审计参数落库")
+    parser.add_argument("--mode", choices=("db05", "db07", "audit", "audit-rollback"), default="db05",
+                        help="db05 验证双库仓储，db07 验证角色隔离，audit 验证审计参数边界，audit-rollback 验证业务回滚与失败审计")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
     if args.mode != "db05" and args.batch is not None:

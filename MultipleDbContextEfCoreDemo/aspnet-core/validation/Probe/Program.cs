@@ -43,9 +43,10 @@ internal static class Program
 
         var tenantRoles = args is ["tenant-roles"];
         var auditParameters = args is ["audit-parameters"];
-        if (args.Length != 0 && !tenantRoles && !auditParameters)
+        var auditRollback = args is ["audit-rollback", "commit" or "rollback"];
+        if (args.Length != 0 && !tenantRoles && !auditParameters && !auditRollback)
         {
-            throw new ArgumentException("只接受 inspect-assets、tenant-roles、audit-parameters 或无参数运行。");
+            throw new ArgumentException("只接受 inspect-assets、tenant-roles、audit-parameters、audit-rollback commit/rollback 或无参数运行。");
         }
 
         var defaultConnection = RequiredEnv("ConnectionStrings__Default");
@@ -57,11 +58,17 @@ internal static class Program
             && !string.Equals(defaultDatabase, secondDatabase, StringComparison.OrdinalIgnoreCase),
             "需要指向不同的两个验收数据库。");
         Emit("runtime", new { RuntimeInformation.FrameworkDescription, architecture = RuntimeInformation.ProcessArchitecture.ToString() });
-        using var bootstrapper = AbpBootstrapper.Create(tenantRoles || auditParameters ? typeof(TenantRoleProbeModule) : typeof(ProbeModule));
+        using var bootstrapper = AbpBootstrapper.Create(tenantRoles || auditParameters || auditRollback ? typeof(TenantRoleProbeModule) : typeof(ProbeModule));
         var ioc = bootstrapper.IocManager;
         try
         {
             bootstrapper.Initialize();
+            if (auditRollback)
+            {
+                await AuditRollbackProbe.Run(ioc, defaultConnection, defaultDatabase, marker, args[1]);
+                return 0;
+            }
+
             if (auditParameters)
             {
                 await AuditParameterProbe.Run(ioc, defaultConnection, defaultDatabase, marker);
@@ -195,7 +202,7 @@ internal static class Program
         Emit("read", new { entity = typeof(TEntity).Name, id, marker, count = rows.Count });
     }
 
-    private static IRepositoryWithDbContext GetRepositoryWithDbContext<TEntity>(IRepository<TEntity> repository)
+    internal static IRepositoryWithDbContext GetRepositoryWithDbContext<TEntity>(IRepository<TEntity> repository)
         where TEntity : class, IEntity<int> =>
         ProxyUtil.GetUnproxiedInstance(repository) as IRepositoryWithDbContext
             ?? throw new InvalidOperationException("仓储未提供所用的 DbContext。");
