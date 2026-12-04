@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE / "InterceptionProbe" / "InterceptionProbe.csproj"
 # 两个消费样例核对同一批 NuGet 发行材料，复用已有的清单哈希及源配置。
 sys.path.insert(0, str(HERE.parents[2] / "MultipleDbContextEfCoreDemo/aspnet-core/validation"))
-from verify_packages import (PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_REF, PUBLIC_EVIDENCE_URL, PUBLIC_MANIFEST,
+from verify_packages import (PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_REF, PUBLIC_MANIFEST,
                              SOURCE, prepare_batch, prepare_public, read_public_manifest)
 
 
@@ -29,11 +29,12 @@ def prepare_config(side, directory, batch):
     if batch:
         proofs = prepare_batch(batch, config)
     else:
+        base = f"https://raw.githubusercontent.com/dusdong/du.aspnetboilerplate/{PUBLIC_EVIDENCE_REF}"
         for name in (PUBLIC_MANIFEST, PUBLIC_EVIDENCE):
-            url = f"{PUBLIC_EVIDENCE_URL}{name}?ref={PUBLIC_EVIDENCE_REF}"
+            url = f"{base}/docs/maintenance/r5-webhook-public-evidence/{name}"
             subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2",
-                            "--connect-timeout", "12", "--max-time", "45", "-H",
-                            "Accept: application/vnd.github.raw+json", url, "-o", str(directory / name)], check=True)
+                            "--connect-timeout", "12", "--max-time", "45", url, "-o", str(directory / name)],
+                           check=True)
         proofs = prepare_public(read_public_manifest(directory / PUBLIC_MANIFEST), directory / PUBLIC_EVIDENCE, config)
     # 双库 Migrator 另有 Log4Net 直接引用，InterceptionDemo 只消费其余九个 Du 包。
     del proofs["Du.Abp.Castle.Log4Net"]
