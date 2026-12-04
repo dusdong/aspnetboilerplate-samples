@@ -111,3 +111,11 @@ python3 -B aspnet-core/validation/verify-r5.py --mode audit-rollback --output /�
 入口在专用空库运行 Migrator，以 Default 租户的种子管理员经同一受审计代理方法 `AuditedPersonService.WriteAsync` 分别执行提交和抛错两组，每次调用独占自己的事务工作单元。服务通过普通仓储写入 Person，并用仓储所在连接和当前事务按数据库、ID、标记核对一行。成功调用返回该 ID；失败调用随后抛出带本轮标记的 `ExpectedAuditRollback`，调用方核对原类型与消息。
 
 `probe-commit.log` 和 `probe-rollback.log` 保留会话、事务内读数和调用方结局。每个 Probe 退出后，sqlcmd 用新连接独立查询业务行及审计行。与启动前的 `rollback-sql-before.log` 对照，`rollback-sql-commit.log` 应有一条成功 Person 和一条无异常的成功审计；`rollback-sql-rollback.log` 应保留前两行，本次失败 Person 零行、失败审计一行。核验同时对账参数、用户、租户、服务、方法及异常消息。删除最终回执中失败审计行的副本交给同一核验器，`rollback-missing-check.log` 应报告对应标记为零行，子进程退出 1。真实读数和反例均符合约定时，总命令退出 0。包图、各入口实载摘要、迁移、退出码与容器回收记录位于同一回执目录。
+
+### 回滚审计的唯一调用方终态
+
+在本目录用 Python 标准库执行四个具名用例。核验器在每次调用的日志中合计 `caller-return` 和 `caller-exception`，恰有一个终态时再核对类型、标记及返回 ID 或异常。离线回归分别覆盖完整回执、缺少失败审计，以及成功和回滚日志各自混入相反终态。四例均按预期判定时退出 `0`。
+
+```sh
+python3 -E -S -B aspnet-core/validation/test_audit_rollback.py -v
+```
