@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Abp.Application.Services;
+using Abp.Auditing;
 using Abp.Domain.Uow;
 using Abp.Modules;
 using Castle.Core.Logging;
@@ -10,7 +11,11 @@ namespace InterceptionProbe;
 [DependsOn(typeof(InterceptionDemo.InterceptionDemoApplicationModule))]
 public class InterceptionProbeModule : AbpModule
 {
-    public override void PreInitialize() => Configuration.BackgroundJobs.IsJobExecutionEnabled = false;
+    public override void PreInitialize()
+    {
+        Configuration.BackgroundJobs.IsJobExecutionEnabled = false;
+        Configuration.Auditing.IsEnabledForAnonymousUsers = false;
+    }
 }
 
 public interface IProbeService : IApplicationService
@@ -70,6 +75,19 @@ public class PlainService(ProbeCalls calls)
 }
 
 public sealed class ProbeFault(string marker) : Exception(marker);
+
+internal sealed class RecordingAuditingStore : IAuditingStore
+{
+    public ConcurrentQueue<(string Operation, AuditInfo Info)> Writes { get; } = new();
+
+    public void Save(AuditInfo auditInfo) => Writes.Enqueue((nameof(Save), auditInfo));
+
+    public Task SaveAsync(AuditInfo auditInfo)
+    {
+        Writes.Enqueue((nameof(SaveAsync), auditInfo));
+        return Task.CompletedTask;
+    }
+}
 
 public sealed class ProbeCalls
 {

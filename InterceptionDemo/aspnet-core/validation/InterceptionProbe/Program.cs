@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Abp;
+using Abp.Auditing;
 using Abp.Dependency;
 using Castle.Core.Logging;
 using Castle.DynamicProxy;
@@ -27,7 +28,9 @@ var expectedCases = new HashSet<string>(StringComparer.Ordinal)
     "INT-05-generic-fault",
     "INT-08-overlapping-generic-calls",
     "INT-06-task-cancellation",
-    "INT-06-generic-cancellation"
+    "INT-06-generic-cancellation",
+    "INT-07-audit-success",
+    "INT-07-audit-fault"
 };
 var caseRuns = new Dictionary<string, int>(StringComparer.Ordinal);
 var passed = 0;
@@ -37,7 +40,10 @@ var hostFailed = false;
 try
 {
     using var ioc = new IocManager();
-    ioc.IocContainer.Register(Component.For<ILogger>().Instance(new ProbeLogger(calls)));
+    var auditStore = new RecordingAuditingStore();
+    ioc.IocContainer.Register(
+        Component.For<ILogger>().Instance(new ProbeLogger(calls)),
+        Component.For<IAuditingStore>().Instance(auditStore));
     using var bootstrapper = AbpBootstrapper.Create<InterceptionProbeModule>(options => options.IocManager = ioc);
     bootstrapper.Initialize();
 
@@ -104,6 +110,21 @@ try
         trace => VerifyTask(trace, target.Object.ActAsync, Completion.TargetCanceled));
     await Run("INT-06-generic-cancellation", nameof(IProbeService.ReadAsync),
         trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.TargetCanceled));
+
+    using var auditing = ioc.ResolveAsDisposable<IAuditingConfiguration>();
+    Check(auditStore.Writes.IsEmpty, "启用 INT-07 前，既有场景应无审计写入。");
+    try
+    {
+        auditing.Object.IsEnabledForAnonymousUsers = true;
+        await Run("INT-07-audit-success", nameof(IProbeService.ReadAsync),
+            trace => VerifyAuditedCall(trace, target.Object, auditStore, Completion.TargetFirst));
+        await Run("INT-07-audit-fault", nameof(IProbeService.ReadAsync),
+            trace => VerifyAuditedCall(trace, target.Object, auditStore, Completion.TargetFault));
+    }
+    finally
+    {
+        auditing.Object.IsEnabledForAnonymousUsers = false;
+    }
 }
 catch (Exception exception)
 {
@@ -249,6 +270,40 @@ async Task VerifyOverlappingCalls(CallTrace scenario, Func<Task<int>> invoke)
     await Finish(a, targetValue: 41);
 }
 
+static async Task VerifyAuditedCall(CallTrace trace, IProbeService target, RecordingAuditingStore store, Completion completion)
+{
+    var chain = InterceptorTypes(target);
+    trace.Add("proxy-chain", string.Join(", ", chain.Select(type => type.ToString())));
+    // 经典 ABP 的 AuditingInterceptor 为内部类型，从实载 Abp 程序集取得代理适配器的类型参数。
+    var auditInterceptor = typeof(IAuditingStore).Assembly.GetType("Abp.Auditing.AuditingInterceptor", throwOnError: true)!;
+    var auditAdapter = typeof(AbpAsyncDeterminationInterceptor<>).MakeGenericType(auditInterceptor);
+    Check(chain.Count(type => type == auditAdapter) == 1 &&
+          chain.Count(type => type == typeof(AbpAsyncDeterminationInterceptor<MeasureDurationWithPostAsyncActionInterceptor>)) == 1,
+        "目标代理应各包含一个审计和默认计时拦截器。");
+
+    var before = store.Writes.Count;
+    await VerifyGenericTask(trace, target.ReadAsync, completion);
+    var writes = store.Writes.ToArray();
+    var added = writes[before..];
+    trace.Add("audit-delta", $"before={before}, after={writes.Length}, added={added.Length}");
+    foreach (var (operation, info) in added)
+    {
+        trace.Add("audit-write", $"operation={operation}, service={info.ServiceName}, method={info.MethodName}, " +
+            $"exception={(info.Exception is null ? "(null)" : FaultDetail(info.Exception))}");
+    }
+
+    Check(added.Length == 1, $"本次调用应新增一条审计记录，实得 {added.Length} 条。");
+    var record = added[0].Info;
+    Check(record.ServiceName == typeof(ProbeService).FullName && record.MethodName == trace.Method, "审计记录的服务或方法不符。");
+    if (completion == Completion.TargetFault)
+    {
+        Check(record.Exception is not null, "目标异常未进入审计记录。");
+        VerifyFault(trace.Fault!, record.Exception!);
+    }
+    else
+        Check(record.Exception is null, "成功调用的审计记录应无异常。");
+}
+
 static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original, Action complete,
     Action<Exception> fault, Action<CancellationToken> cancel, Completion completion, Func<Task, Task<int>>? readResult = null)
 {
@@ -294,7 +349,10 @@ static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original,
     if (expectedFault is null)
         complete();
     else
+    {
+        trace.Fault = expectedFault;
         fault(expectedFault);
+    }
 
     Check(original.Status == (expectedFault is null ? TaskStatus.RanToCompletion : TaskStatus.Faulted),
         "原任务没有到达预期终态。");

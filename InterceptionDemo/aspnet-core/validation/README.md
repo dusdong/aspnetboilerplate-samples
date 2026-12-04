@@ -1,6 +1,6 @@
 # 默认计时拦截器验收
 
-定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的原十个场景、INT-08 并发隔离和 INT-06 的两个取消场景。原十例覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
+定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的原十个场景、INT-08 并发隔离、INT-06 的两个取消场景和 INT-07 的两个审计组合场景。原十例覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
 
 | 组合 | 依赖 | 共享运行时 |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ capture probe "$runtime" "$output/InterceptionProbe.dll"
 BASH
 ```
 
-验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十三个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=13`、`passed=13`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十三个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
+验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十五个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=15`、`passed=15`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十五个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
 
 保存两个入口各自的依赖图和 Release 依赖清单。R5 入口使用五个本轮维护包和四个沿用包。公开验收用 `verified-downloads.json` 的实际下载 SHA-256、`package-evidence.json` 的所选成员 SHA-256 对账，本地候选验收用冻结清单的版本和归档 SHA-256 对账。核对参照程序集和运行时 DLL 的包内成员、Release 输出与 `assembly` 行记录的实际核心路径和 SHA-256。命令结束前需要取证的缓存和 Release 实物可在 `capture probe` 后复制到独立回执目录，临时工作目录将在退出时回收。
 
@@ -133,3 +133,5 @@ BASH
 在 `INT-08-overlapping-generic-calls` 中，同一代理依次调用两次 `ReadAsync`，各自带有 `/A` 或 `/B` 标记。`both-entered` 记录四个待决任务。先释放 B 并读回 82，在 `B-returned-before-A` 核对 A 的原任务和代理任务仍待完成，再释放 A 并读回 41。各自的目标进入、后置动作起止、成功计时与调用方返回均须按约定顺序出现一次。
 
 `INT-06-task-cancellation` 和 `INT-06-generic-cancellation` 分别调用 `ActAsync` 和 `ReadAsync`。各自以本次已请求取消的令牌取消原任务。`target-canceled` 应记录原任务为 `Canceled`、代理仍待完成。后置动作结束一次后，`caller-observed-cancellation` 应记录代理为 `Canceled`，异常为 `OperationCanceledException` 或其派生类型，`tokenMatches` 与 `tokenCanceled` 均为 `True`。核对每例有且仅有一次动作起止，成功计时事件为零。
+
+`INT-07-audit-success` 和 `INT-07-audit-fault` 在同一真实代理的 `ReadAsync` 上分别验证成功和目标异常。探针仅在这两例允许匿名审计，记录型 `IAuditingStore` 接收经典 ABP 的实际写入。每例对照 `proxy-chain`、调用方结果、`audit-delta` 和 `audit-write`。两例均应新增一条 `InterceptionProbe.ProbeService.ReadAsync` 的审计记录，后置动作各开始和结束一次。成功时读回 1729，计时一次且记录无异常。失败时代理为 `Faulted`，计时为零，目标、调用方和审计记录中的异常类型与本次标记一致。
