@@ -153,8 +153,8 @@ END;"""
         if mode == "observed":
             env.update(STS_AUDIT_MARKER=self.run, STS_AUDIT_OUTPUT=str(self.out / "server.jsonl"))
         self.token = None
-        self.context = {"database": db, "mode": mode}
         proc = subprocess.Popen(args, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.context = {"database": db, "mode": mode, "hostPid": proc.pid}
         try:
             for _ in range(100):
                 require(proc.poll() is None, f"{mode} Host 提前退出 {proc.returncode}")

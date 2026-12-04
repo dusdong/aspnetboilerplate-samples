@@ -11,7 +11,15 @@ def api_matches(api, sql):
     require(normalize(api, [a for a, _ in keys]) == normalize(sql, [b for _, b in keys]), "GetTasks 与独立 SQL 不符")
 
 
-def run(lab):
+def create_and_read(lab, item, owner):
+    require(item["action"] == "创建", "清单未要求创建")
+    row = item["source"]
+    lab.create(row["Description"], row["AssignedUserId"])
+    require(lab.login() == owner, "新会话账号不符")
+    return lab.tasks()
+
+
+def run(lab, interrupted=False):
     db = lab.db
     target = db + "_restore"
     old, new = lab.run + "-old", lab.run + "-new"
@@ -58,9 +66,26 @@ MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOV
         write(lab.out / "plan-before.json", before)
         require([r["action"] for r in before["items"]] == ["更新", "创建"], "首次差异不符")
         lab.complete(before["items"][0]["target"]["Id"])
-        lab.create(new, owner)
-        require(lab.login() == owner, "新会话账号不符")
-        api = lab.tasks()
+        if interrupted:
+            committed = lab.snapshot(target, "update-committed")
+            rows = committed["tasks"]
+            require(len(rows) == 1 and rows[0]["Id"] == seed["Id"] and rows[0]["Description"] == old
+                    and rows[0]["State"] == 2 and rows[0]["AssignedUserId"] == owner,
+                    "中断点应只含已完成的原任务")
+        else:
+            api = create_and_read(lab, before["items"][1], owner)
+
+    if interrupted:
+        with lab.host("original", target):
+            require(lab.login() == owner, "接续账号不符")
+            fresh_source = lab.snapshot(db, "source-resumed")
+            fresh_target = lab.snapshot(target, "target-resumed")
+            require(fresh_source["tasks"] == source["tasks"], "接续前升级侧停写快照已改变")
+            middle = plan(backup, fresh_source, fresh_target)
+            write(lab.out / "plan-resumed.json", middle)
+            require(middle["pending"] == 1 and [i["action"] for i in middle["items"]] == ["一致", "创建"],
+                    "接续清单应只剩一笔创建")
+            api = create_and_read(lab, middle["items"][1], owner)
     final_source = lab.snapshot(db, "source-final")
     final_target = lab.snapshot(target, "after")
     require(final_source["tasks"] == source["tasks"], "升级侧停写快照已改变")
@@ -68,14 +93,25 @@ MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOV
     after = plan(backup, final_source, final_target)
     write(lab.out / "plan-after.json", after)
     require(len(final_target["tasks"]) == 2 and after["pending"] == 0, "终态仍有差异")
+    if interrupted:
+        task_path = "/api/services/app/Task/"
+        writes = [h for h in lab.http if h["database"] == target and h["path"].startswith(task_path)
+                  and h["method"] != "GET"]
+        require([(h["mode"], h["method"], h["path"], h["status"]) for h in writes] == [
+            ("original", "PUT", task_path + "UpdateTask", 200),
+            ("original", "POST", task_path + "CreateTask", 200)], "恢复库整轮任务写入次数或结果不符")
+        require(writes[0]["hostPid"] != writes[1]["hostPid"], "两段写入应由不同 Host 执行")
+        write(lab.out / "handoff.json", {"database": target, "operatorId": owner, "writes": writes,
+              "pending": [before["pending"], middle["pending"], after["pending"]]})
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--interrupt-after-update", action="store_true", help="更新提交后结束 Host，重启后按新清单接续")
     args = parser.parse_args()
     args.out.mkdir(mode=0o700)
     with Lab("restore", args.build, args.out.resolve()).start() as lab:
-        run(lab)
-    print("首次 1 项更新、1 项创建；补录后 0 项")
+        run(lab, args.interrupt_after_update)
+    print("三次待办数为 2 → 1 → 0" if args.interrupt_after_update else "首次 1 项更新、1 项创建；补录后 0 项")

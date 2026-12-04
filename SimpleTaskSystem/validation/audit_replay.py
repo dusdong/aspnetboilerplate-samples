@@ -17,6 +17,38 @@ def unique(rows, marker, what):
     return rows[0]
 
 
+def task_receipts(http, database, run, owner_id):
+    """先定位两笔正式创建，再核对用于读回的同轮查询。"""
+    descriptions = {}
+    positions = []
+    for n in (4096, 4097):
+        marker = f"{run}-{n}"
+        position, created = unique([
+            (i, row) for i, row in enumerate(http)
+            if row["path"] == "/api/services/app/Task/CreateTask" and marker in row["request"]["description"]
+        ], marker, "HTTP 创建")
+        require(created["mode"] == "observed" and created["database"] == database
+                and created["method"] == "POST" and created["status"] == 200 and created["result"] is None
+                and created["request"]["assignedUserId"] == owner_id, marker + " 业务创建不符")
+        positions.append(position)
+        descriptions[n] = created["request"]["description"]
+    require(positions[0] != positions[1], "两笔正式创建使用了同一回执")
+
+    path = "/api/services/app/Task/GetTasks"
+    reads = [(i, row) for i, row in enumerate(http)
+             if row["mode"] == "observed" and row["path"].partition("?")[0].endswith("/GetTasks")]
+    require(reads, f"缺少观察版 Host 的 GetTasks 查询，期望 {path}?State=0")
+    position, query = reads[-1]
+    require(position > max(positions), "GetTasks 顺序不符，期望在两笔正式创建之后，实际在创建完成之前")
+    endpoint, _, filters = query["path"].partition("?")
+    for field, expected, actual in [
+        ("数据库", database, query["database"]), ("状态", 200, query["status"]),
+        ("方法", "GET", query["method"]), ("路径", path, endpoint), ("筛选", "State=0", filters),
+    ]:
+        require(actual == expected, f"GetTasks {field}不符，期望 {expected}，实际 {actual}")
+    return descriptions, query["result"]["tasks"]
+
+
 def replay(folder, sql_rows):
     before, migrated, final = [read(folder / (key + ".json")) for key in ("legacy", "upgraded", "final")]
     upgraded(before, migrated)
@@ -30,20 +62,13 @@ def replay(folder, sql_rows):
     require(final["database"] == before["database"] and final["migrations"] == migrated["migrations"],
             "边界实测数据库身份不符")
     server = [json.loads(line) for line in (folder / "server.jsonl").read_text().splitlines()]
-    http = read(folder / "http.json")
-    reads = [h for h in http if h["mode"] == "observed" and "GetTasks?" in h["path"]]
-    tasks = reads[-1]["result"]["tasks"]
+    descriptions, tasks = task_receipts(read(folder / "http.json"), final["database"][0]["name"], run, owner["Id"])
     absent = read(folder / "absent.json")
     output = []
     for n in [4096, 4097]:
         marker = f"{run}-{n}"
         require(absent[marker] == {"tasks": [], "audits": []}, marker + " 创建前有历史记录")
-        created = unique([h for h in http if h["path"].endswith("/CreateTask")
-                          and marker in h["request"]["description"]], marker, "HTTP 创建")
-        desc = created["request"]["description"]
-        require(created["mode"] == "observed" and created["database"] == final["database"][0]["name"]
-                and created["status"] == 200 and created["result"] is None
-                and created["request"]["assignedUserId"] == owner["Id"], marker + " 业务创建不符")
+        desc = descriptions[n]
         task = unique([t for t in tasks if marker in t["description"]], marker, "GetTasks")
         dbtask = unique([t for t in final["tasks"] if marker in t["Description"]], marker, "AppTasks")
         require(task["id"] == dbtask["Id"] and task["description"] == dbtask["Description"] == desc

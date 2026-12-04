@@ -125,6 +125,28 @@ python3 -B validation/audit_replay.py "$b"
 python3 -B validation/audit_replay.py "$b" --sql "$b/wrong-text.json"
 ```
 
+### 升级审计的查询回执与中断补录
+
+从主仓普通克隆核对已初始化的 Samples 后，可用标准库重放归档的 14 份原件。命令先校验 SHA-256，再验证正常两笔、四个查询字段错误、提前读回和 SQL 等长错文。每例记录真实退出码、诊断及耗时。副本位于临时目录。
+
+```bash
+test "$(git rev-parse HEAD:aspnetboilerplate-samples)" = "$(git -C aspnetboilerplate-samples rev-parse HEAD)" || exit 1
+python3 -E -S -B aspnetboilerplate-samples/SimpleTaskSystem/validation/check_query_receipts.py \
+  docs/validation/simpletasksystem-upgraded-audit
+```
+
+在 SimpleTaskSystem 目录使用前节的构建目录运行分段演练，输出目录须为新路径。第一段在更新提交后记录独立 SQL 并结束 Host。第二段重启原版 Host，用同一账号重新登录、重新读取两个库，按中间清单创建唯一剩余任务。补录后的新会话再读两笔任务。省略开关仍运行连续补录。
+
+```bash
+b="$work/interrupted"
+python3 -B validation/restore.py "$work/release" "$b" --interrupt-after-update
+python3 -B validation/reconcile.py "$b/backup.json" "$b/source.json" "$b/before.json"
+python3 -B validation/reconcile.py "$b/backup.json" "$b/source-resumed.json" "$b/target-resumed.json"
+python3 -B validation/reconcile.py "$b/backup.json" "$b/source-final.json" "$b/after.json"
+```
+
+三个输出分别对应 `plan-before.json`、`plan-resumed.json`、`plan-after.json`。按顺序核对待办数 2、1、0，`handoff.json` 中应有来自两个 Host 进程的一次 PUT 200 和一次 POST 200。
+
 ### 登录与续期
 
 `AppAuthService` 调用 `POST /api/TokenAuth/Authenticate`，保存访问令牌和用于 SignalR 的加密访问令牌。应用从根模块注册 `AbpHttpInterceptor`，任务代理通过 Angular `HttpClient` 发出请求，由拦截器从令牌存储补入 Bearer。Host 使用 `JwtBearer` 验证访问令牌，样例配置的有效期为一天。
