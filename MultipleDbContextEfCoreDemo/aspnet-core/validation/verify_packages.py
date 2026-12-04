@@ -10,9 +10,6 @@ from zipfile import ZipFile
 
 SOURCE = "https://api.nuget.org/v3/index.json"
 BATCH_SHA = "6b9f93d3d7495f7c3783740034c2fa6c33734099f4024781c57f3b20875138a6"
-PUBLIC_EVIDENCE_URL = (
-    "https://api.github.com/repos/dusdong/du.aspnetboilerplate/contents/docs/maintenance/r5-webhook-public-evidence/"
-)
 PUBLIC_EVIDENCE_REF = "cfb78d3f6dda8b209ad1f86193cfabb06c227a0f"
 PUBLIC_MANIFEST = "verified-downloads.json"
 PUBLIC_EVIDENCE = "package-evidence.json"
@@ -62,6 +59,11 @@ def digest(path):
 
 def normalized_range(value):
     return re.sub(r"^\[([^,]+),\1\]$", r"[\1]", value.replace(" ", ""))
+
+
+def public_evidence_url(filename):
+    return (f"https://raw.githubusercontent.com/dusdong/du.aspnetboilerplate/{PUBLIC_EVIDENCE_REF}"
+            f"/docs/maintenance/r5-webhook-public-evidence/{filename}")
 
 
 def read_public_manifest(manifest_path):

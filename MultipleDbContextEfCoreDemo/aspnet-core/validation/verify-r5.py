@@ -15,9 +15,9 @@ import sys
 import tempfile
 import time
 
-from verify_packages import (BATCH_SHA, PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_REF, PUBLIC_EVIDENCE_SHA,
-                             PUBLIC_EVIDENCE_URL, PUBLIC_MANIFEST, PUBLIC_MANIFEST_SHA, prepare_batch,
-                             prepare_public, read_public_manifest, verify_graphs, verify_loaded)
+from verify_packages import (BATCH_SHA, PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_SHA,
+                             PUBLIC_MANIFEST, PUBLIC_MANIFEST_SHA, prepare_batch,
+                             prepare_public, public_evidence_url, read_public_manifest, verify_graphs, verify_loaded)
 
 HERE = Path(__file__).resolve().parent
 SAMPLE = HERE.parent
@@ -449,9 +449,8 @@ def prepare_packages(run, config, capture, batch, manifest):
     def download(filename):
         capture(f"download-{filename}", ["curl", "--fail", "--silent", "--show-error", "--location",
                 "--connect-timeout", "12", "--max-time", "30", "--retry", "2",
-                "--header", "Accept: application/vnd.github.raw+json", "--write-out",
-                "%{http_code} %{url_effective}\n", "-o", str(run / filename),
-                f"{PUBLIC_EVIDENCE_URL}{filename}?ref={PUBLIC_EVIDENCE_REF}"])
+                "--write-out", "%{http_code} %{url_effective}\n", "-o", str(run / filename),
+                public_evidence_url(filename)])
 
     local_manifest = run / PUBLIC_MANIFEST
     if manifest is None:

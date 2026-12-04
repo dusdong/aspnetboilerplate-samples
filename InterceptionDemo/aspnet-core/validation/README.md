@@ -13,7 +13,7 @@
 python3 -B InterceptionDemo/aspnet-core/validation/run-public.py ./interception-evidence
 ```
 
-命令先运行原版，再运行公开 R5，分别用独立空缓存，从 nuget.org 还原并执行 Release 构建。R5 复用双库样例的发行材料读取器，匿名下载并校验两份固定签后材料、九个 Du 包的归档及所选 DLL 成员。复跑本地冻结候选时，用相同命令另加 `--local-batch /绝对路径/frozen-10.5.4`，由冻结清单生成本地源映射并核验包摘要。默认公开模式只使用 nuget.org。[固定签后材料](https://github.com/dusdong/du.aspnetboilerplate/tree/cfb78d3f6dda8b209ad1f86193cfabb06c227a0f/docs/maintenance/r5-webhook-public-evidence)
+命令先运行原版，再运行公开 R5，分别用独立空缓存，从 nuget.org 还原并执行 Release 构建。R5 复用双库样例的固定提交原始文件地址与发行材料读取器，`r5/download-*.log` 记录 HTTP 状态及最终地址。命令匿名下载并校验两份固定签后材料、九个 Du 包的归档及所选 DLL 成员。复跑本地冻结候选时，用相同命令另加 `--local-batch /绝对路径/frozen-10.5.4`，由冻结清单生成本地源映射并核验包摘要。默认公开模式只使用 nuget.org。[固定签后材料](https://github.com/dusdong/du.aspnetboilerplate/tree/cfb78d3f6dda8b209ad1f86193cfabb06c227a0f/docs/maintenance/r5-webhook-public-evidence)
 
 回执分为 `original/` 和 `r5/`。每侧的 `exits.tsv` 记录各阶段的退出码或 `skipped`，`probe.log` 保存调用事件、逐例判定、实载路径和 SHA-256，`release/` 保留实际运行的 DLL。`identity.json` 将目标框架、已通过场景、包内编译和运行时成员摘要与实载程序集关联。还原图、命令、SDK、运行时、构建及错误输出留在各侧目录内。探针依据检出版本的约定标识检查缺失、重复和断言失败。总命令在两侧均执行后写入 `summary.tsv`，两侧均通过才退出 0。可在已退出的回执中直接查看下列记录。
 
