@@ -49,7 +49,8 @@ def verify(database, marker, probe, before, after, *, chinese=False):
             index = prefix.lower().find(representation)
             check(index >= 0, f"{tag} 保留前缀中缺少汉字或完整转义。")
         check(row[1:5] == [*owner, service, method], f"{tag} 用户、租户、服务或方法不符。")
-        check(row[5] == "2048" and row[6] == expected, f"{tag} 存储字节数或参数全文不符。")
+        check(row[5] == "2048", f"{tag} 存储字节数不符，实得 {row[5]}。")
+        check(row[6] == expected, f"{tag} 存储参数全文不符。")
         checked.append(dict(tag=tag, id=int(row[0]), serialized=original, result=result["result"],
                             parameters=row[6], storedBytes=int(row[5]), beforeRows=0, afterRows=1))
         if chinese:

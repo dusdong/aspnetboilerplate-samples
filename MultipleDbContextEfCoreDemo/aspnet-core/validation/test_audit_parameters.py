@@ -57,7 +57,7 @@ class AuditParameterTests(unittest.TestCase):
         self.assertNotEqual(changed, original)
         self.assertEqual(len(changed), len(original))
         self.rows[1] = changed
-        self.assert_rejected("offline-audit-1025 存储字节数或参数全文不符。")
+        self.assert_rejected("offline-audit-1025 存储参数全文不符。")
 
     def test_wrong_user_with_correct_parameters(self):
         self.rows[1] = self.rows[1].replace("ROW|42|1|2|", "ROW|42|1|3|", 1)
