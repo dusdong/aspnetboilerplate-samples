@@ -135,3 +135,5 @@ python3 -B aspnet-core/validation/verify-r5.py --mode tenant-audit --output /绝
 ### 中文审计参数的历史列边界
 
 在本样例目录运行 `python3 -B aspnet-core/validation/verify-r5.py --mode audit-zh --output "$PWD/audit-zh-evidence"`。沿用公开 R5、SDK 10.0.404 和固定的 SQL Server 2022 镜像。两笔业务输入含不同标记和“中文”，按实际审计序列化结果填充至 1024、1025 个 UTF-16 单元。核对完整业务返回及独立 SQL 中的身份、参数和字节数。`audit-check.log` 记录两笔全文、保留前缀中的汉字表示和从零起算的 UTF-16 偏移。
+
+同一 SQL 运行的探针日志、前后快照和预期报告保存在 `aspnet-core/validation/audit-zh/`。在本目录运行 `python3 -E -S -B aspnet-core/validation/test_audit_parameters.py -v`，仅用标准库复验四个 ASCII 用例及两个中文用例。中文反例只在超长 SQL 行中将一个“中”换为“文”，保留业务标记、截断后缀及字节数。

@@ -1,6 +1,10 @@
 """离线复验 Default 历史审计列的参数核验器。"""
 
 import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from verify_audit_parameters import verify
@@ -62,6 +66,47 @@ class AuditParameterTests(unittest.TestCase):
     def test_wrong_user_with_correct_parameters(self):
         self.rows[1] = self.rows[1].replace("ROW|42|1|2|", "ROW|42|1|3|", 1)
         self.assert_rejected("offline-audit-1025 用户、租户、服务或方法不符。")
+
+
+class ChineseAuditParameterTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = Path(__file__).resolve().parent / "audit-zh"
+        self.expected = json.loads((self.fixture / "audit-check.log").read_bytes())
+        self.database = self.expected["session"]["database"]
+        self.tag = self.expected["calls"][1]["tag"]
+        self.marker = self.tag.removesuffix("-1025")
+
+    def replay(self, after):
+        script = self.fixture.parent / "verify_audit_parameters.py"
+        return subprocess.run(
+            [sys.executable, "-E", "-S", "-B", str(script), "--chinese", self.database, self.marker,
+             str(self.fixture / "probe.log"), str(self.fixture / "audit-before.log"), str(after)],
+            text=True, capture_output=True,
+        )
+
+    def test_chinese_sql_receipt(self):
+        result = self.replay(self.fixture / "audit-after.log")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self.expected)
+
+    def test_chinese_wrong_prefix_same_length(self):
+        original = (self.fixture / "audit-after.log").read_text()
+        lines = original.splitlines(keepends=True)
+        index, = [i for i, line in enumerate(lines) if self.tag in line]
+        row = lines[index]
+        self.assertEqual(row.count("中"), 1)
+        changed = row.replace("中", "文", 1)
+        self.assertIn(self.tag, changed)
+        self.assertIn("|2048|", changed)
+        self.assertTrue(changed.rstrip().endswith("..."))
+        self.assertEqual(len(row.encode("utf-16-le")), len(changed.encode("utf-16-le")))
+        lines[index] = changed
+        with tempfile.TemporaryDirectory() as temp:
+            after = Path(temp) / "audit-after.log"
+            after.write_text("".join(lines))
+            result = self.replay(after)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stderr.splitlines()[-1], f"ValueError: {self.tag} 存储参数全文不符。")
 
 
 if __name__ == "__main__":
