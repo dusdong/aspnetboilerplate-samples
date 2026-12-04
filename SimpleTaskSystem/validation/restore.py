@@ -1,7 +1,7 @@
 """在新的隔离 SQL Server 中复跑备份、恢复、对账与补录。"""
 import argparse
 from pathlib import Path
-from lab import Lab, command, original, require, upgraded, write
+from lab import TASK_ROWS, Lab, command, original, require, upgraded, write
 from reconcile import plan
 
 
@@ -19,7 +19,27 @@ def create_and_read(lab, item, owner):
     return lab.tasks()
 
 
-def run(lab, interrupted=False):
+def prepare_id_gap(lab, restored, source_id):
+    db = lab.db + "_restore"
+    database, = restored["database"]
+    require(database["name"] == db, "自增准备须使用本轮恢复库")
+    query = "SELECT CAST(IDENT_CURRENT('dbo.AppTasks') AS bigint) AS currentId, COUNT_BIG(*) AS taskCount FROM dbo.AppTasks"
+    before, = lab.query(db, query)
+    require(before["taskCount"] == len(restored["tasks"]) == 1, "自增准备前应只有备份任务")
+    new_seed = max(before["currentId"], source_id) + 1
+    lab.sql(db, f"""IF DB_NAME() <> N'{db}' OR NOT EXISTS (
+        SELECT 1 FROM sys.database_recovery_status WHERE database_id=DB_ID() AND database_guid='{database["guid"]}')
+        THROW 50002,'Restore database identity mismatch',1;
+        DBCC CHECKIDENT ('dbo.AppTasks', RESEED, {new_seed}) WITH NO_INFOMSGS""")
+    after, = lab.query(db, query)
+    rows = lab.query(db, TASK_ROWS)
+    write(lab.out / "id-gap.json", {"database": database, "sourceNewId": source_id, "requestedSeed": new_seed,
+          "before": dict(before, tasks=restored["tasks"]), "after": dict(after, tasks=rows)})
+    require(after["currentId"] == new_seed and after["taskCount"] == before["taskCount"]
+            and rows == restored["tasks"], "恢复库自增准备读数或任务行不符")
+
+
+def run(lab, interrupted=False, different_ids=False):
     db = lab.db
     target = db + "_restore"
     old, new = lab.run + "-old", lab.run + "-new"
@@ -65,6 +85,8 @@ MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOV
         before = plan(backup, source, restored)
         write(lab.out / "plan-before.json", before)
         require([r["action"] for r in before["items"]] == ["更新", "创建"], "首次差异不符")
+        if different_ids:
+            prepare_id_gap(lab, restored, before["items"][1]["source"]["Id"])
         lab.complete(before["items"][0]["target"]["Id"])
         if interrupted:
             committed = lab.snapshot(target, "update-committed")
@@ -93,6 +115,11 @@ MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOV
     after = plan(backup, final_source, final_target)
     write(lab.out / "plan-after.json", after)
     require(len(final_target["tasks"]) == 2 and after["pending"] == 0, "终态仍有差异")
+    if different_ids:
+        ids = [{"marker": i["marker"], "sourceId": i["source"]["Id"], "restoredId": i["target"]["Id"]}
+               for i in after["items"]]
+        write(lab.out / "task-ids.json", {"backupId": seed["Id"], "pairs": ids})
+        require(ids[1]["sourceId"] != ids[1]["restoredId"], new + " 两库实得的新任务 ID 相同")
     if interrupted:
         task_path = "/api/services/app/Task/"
         writes = [h for h in lab.http if h["database"] == target and h["path"].startswith(task_path)
@@ -110,8 +137,11 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--interrupt-after-update", action="store_true", help="更新提交后结束 Host，重启后按新清单接续")
+    parser.add_argument("--different-task-ids", action="store_true", help="在中断接续演练中推进恢复库自增计数，核对两库新 ID 不同")
     args = parser.parse_args()
+    if args.different_task_ids and not args.interrupt_after_update:
+        parser.error("--different-task-ids 需要 --interrupt-after-update")
     args.out.mkdir(mode=0o700)
     with Lab("restore", args.build, args.out.resolve()).start() as lab:
-        run(lab, args.interrupt_after_update)
+        run(lab, args.interrupt_after_update, args.different_task_ids)
     print("三次待办数为 2 → 1 → 0" if args.interrupt_after_update else "首次 1 项更新、1 项创建；补录后 0 项")

@@ -15,6 +15,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 IMAGE = "mcr.microsoft.com/mssql/server@sha256:0ec7739e1c5ec2f57861facbe1f2b74f1d3e147c7c97edf91eeea920c5944d9c"
 SAMPLE = Path(__file__).resolve().parents[1]
 MIGRATION = {"MigrationId": "20261203100303_R5SqlServerModelAlignment", "ProductVersion": "10.0.15"}
+TASK_ROWS = "SELECT Id,Description,State,AssignedUserId,CreationTime FROM AppTasks ORDER BY Id"
 
 
 def require(condition, detail):
@@ -97,7 +98,7 @@ END;"""
                 WHERE object_id=OBJECT_ID('AbpAuditLogs') AND name='Parameters'""",
             "operator": """SELECT Id,TenantId,UserName FROM AbpUsers
                 WHERE UserName=N'admin' AND TenantId IS NULL AND IsActive=1 AND IsDeleted=0""",
-            "tasks": "SELECT Id,Description,State,AssignedUserId,CreationTime FROM AppTasks ORDER BY Id",
+            "tasks": TASK_ROWS,
             "logins": """SELECT Id,TenantId,UserId,UserNameOrEmailAddress,Result,CreationTime
                 FROM AbpUserLoginAttempts ORDER BY Id""",
         }

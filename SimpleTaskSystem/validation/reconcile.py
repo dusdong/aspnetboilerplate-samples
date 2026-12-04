@@ -5,14 +5,46 @@ from pathlib import Path
 from lab import original, read, require, upgraded
 
 
+def file_records(snapshot, label):
+    files = snapshot.get("files")
+    require(isinstance(files, list) and files, f"{label} files 缺少文件清单（ROWS、LOG）")
+    records = {}
+    for number, item in enumerate(files, 1):
+        require(isinstance(item, dict), f"{label} 第 {number} 项缺少文件记录")
+        name = item.get("name")
+        require(isinstance(name, str) and name.strip(), f"{label} 第 {number} 项缺少逻辑文件名")
+        require(name not in records, f"{label} 重复逻辑文件名 {name}")
+        kind, path = item.get("type_desc"), item.get("physical_name")
+        require(kind in ("ROWS", "LOG"), f"{label} {name} 文件类型 {kind!r}，期望 ROWS 或 LOG")
+        require(isinstance(path, str) and path.strip(), f"{label} {name} 缺少非空物理路径")
+        records[name] = (kind, path)
+    return records
+
+
+def check_files(backup, source, target):
+    expected = file_records(backup, "备份快照")
+    for kind in ("ROWS", "LOG"):
+        require(any(t == kind for t, _ in expected.values()), f"备份快照缺少 {kind} 文件")
+    paths = []
+    for snapshot, label in ((source, "升级库"), (target, "恢复库")):
+        actual = file_records(snapshot, label)
+        missing = [f"{name} ({expected[name][0]})" for name in sorted(expected.keys() - actual.keys())]
+        extra = sorted(actual.keys() - expected.keys())
+        require(not (missing or extra), f"{label} 逻辑文件名不符，缺少 {missing}，多出 {extra}")
+        for name, (kind, _) in expected.items():
+            require(actual[name][0] == kind, f"{label} {name} 类型不符，期望 {kind}，实际 {actual[name][0]}")
+        paths.append({path for _, path in actual.values()})
+    overlap = paths[0] & paths[1]
+    require(not overlap, f"升级库与恢复库物理路径重合 {sorted(overlap)}")
+
+
 def plan(backup, source, target):
     upgraded(backup, source)
     original(target)
     src, dst = source["database"][0], target["database"][0]
     require(dst["name"] == src["name"] + "_restore" and dst["guid"] != src["guid"]
             and dst["family"] == src["family"], "恢复库名称或数据库身份不符")
-    require(set(f["physical_name"] for f in source["files"]).isdisjoint(
-            f["physical_name"] for f in target["files"]), "恢复库物理文件重复")
+    check_files(backup, source, target)
     require(target["migrations"] == backup["migrations"], "恢复库迁移明细不符")
     require(len(backup["operator"]) == 1 and source["operator"] == target["operator"] == backup["operator"],
             "两端操作账号不对应")
@@ -57,4 +89,8 @@ if __name__ == "__main__":
     for name in ["backup", "source", "target"]:
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
-    print(json.dumps(plan(read(args.backup), read(args.source), read(args.target)), indent=2, ensure_ascii=False))
+    try:
+        result = plan(read(args.backup), read(args.source), read(args.target))
+    except ValueError as exc:
+        parser.exit(1, f"{exc}\n")
+    print(json.dumps(result, indent=2, ensure_ascii=False))

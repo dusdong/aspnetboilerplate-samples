@@ -149,6 +149,24 @@ python3 -B validation/reconcile.py "$b/backup.json" "$b/source-final.json" "$b/a
 
 三个输出分别对应 `plan-before.json`、`plan-resumed.json`、`plan-after.json`。按顺序核对待办数 2、1、0，`handoff.json` 中应有来自两个 Host 进程的一次 PUT 200 和一次 POST 200。
 
+#### 恢复文件核验与不同任务 ID
+
+从已初始化 Samples 的主仓根目录运行下列命令。入口先校验原件 SHA-256，再逐项比对三份清单，并在临时副本验证空清单、缺文件、逻辑名或类型不符、缺路径和跨库路径重合。每份错误输入都须由正式对账入口退出 1，标准输出为空。
+
+```bash
+test "$(git rev-parse HEAD:aspnetboilerplate-samples)" = "$(git -C aspnetboilerplate-samples rev-parse HEAD)" || exit 1
+python3 -E -S -B aspnetboilerplate-samples/SimpleTaskSystem/validation/check_restore_files.py \
+  docs/validation/simpletasksystem-interrupted-restore
+```
+
+从 SimpleTaskSystem 目录在新工作目录运行以下 SQL Server 2022 演练。脚本从本轮备份恢复出独立数据库，对上库名、GUID、逻辑文件和物理路径后，仅推进该库的 AppTasks 自增计数。`id-gap.json` 保存准备前后的计数及任务行。`task-ids.json` 按标记记录旧任务的备份 ID 和两笔任务在两库实际取得的 ID。最终登录的 GetTasks 和独立 SQL 须分别对上恢复侧两个 ID。
+
+```bash
+work=$(mktemp -d)
+bash validation/build.sh "$work/release"
+python3 -B validation/restore.py "$work/release" "$work/different-ids" --interrupt-after-update --different-task-ids
+```
+
 ### 登录与续期
 
 `AppAuthService` 调用 `POST /api/TokenAuth/Authenticate`，保存访问令牌和用于 SignalR 的加密访问令牌。应用从根模块注册 `AbpHttpInterceptor`，任务代理通过 Angular `HttpClient` 发出请求，由拦截器从令牌存储补入 Bearer。Host 使用 `JwtBearer` 验证访问令牌，样例配置的有效期为一天。
