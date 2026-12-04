@@ -11,6 +11,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -35,7 +36,8 @@ def check(condition, reason):
 def capture_inputs(run, capture):
     capture("samples-head", ["git", "-C", str(SAMPLE), "rev-parse", "HEAD"])
     capture("samples-diff", ["git", "-C", str(SAMPLE), "diff", "--binary", "HEAD", "--", "."])
-    for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "Probe/TenantRoleProbe.cs", "snapshot.sql",
+    for name in ("Probe/Probe.csproj", "Probe/Program.cs", "Probe/StartupHook.cs", "Probe/TenantRoleProbe.cs",
+                 "Probe/AuditParameterProbe.cs", "audit-parameters.sql", "verify_audit_parameters.py", "snapshot.sql",
                  "verify-r5.py", "verify_packages.py", "../../README.md",
                  "../src/MultipleDbContextEfCoreDemo.Core/MultipleDbContextEfCoreDemo.Core.csproj",
                  "../src/MultipleDbContextEfCoreDemo.Migrator/MultipleDbContextEfCoreDemo.Migrator.csproj",
@@ -287,10 +289,10 @@ def verify_tenant_roles(output, snapshots, database, marker):
             "ownUpdates": events["db07-own-updated"], "invisibleTargets": denied, "roleSql": sql}
 
 
-def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, tenant_roles):
+def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode):
     name = "r5-dbcontext-target-" + suffix.lower().replace("_", "-")
     databases = {kind: f"R5DbTarget_{kind}_{suffix}" for kind in ("Default", "Second")}
-    marker = "db07-" + suffix.replace("_", "") if tenant_roles else "r5-target-" + suffix
+    marker = "db07-" + suffix.replace("_", "") if mode == "db07" else "r5-target-" + suffix
     password = "R5!" + secrets.token_urlsafe(32)
     env["MSSQL_SA_PASSWORD"] = password
     env["DBCONTEXT_SAMPLE_MARKER"] = marker
@@ -371,7 +373,30 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, tenan
         for kind, rows in first.items():
             verify_database(rows, migration_ids[kind], kind, None)
 
-        if tenant_roles:
+        if mode == "audit":
+            database = databases["Default"]
+            query = (HERE / "audit-parameters.sql").read_text()
+            def read_audit(stage, search_marker):
+                capture(stage, [*sqlcmd, database], data=f':setvar Marker "{search_marker}"\n' + query,
+                        input_label=f"audit-parameters.sql (Marker={search_marker})")
+
+            read_audit("audit-before", marker)
+            code, _ = run_entry("probe", PROBE, "audit-parameters")
+            check(code == 0, "审计参数 Probe 失败。")
+            verify_loaded(run, "probe", inventory[PROBE])
+            read_audit("audit-after", marker)
+            verify = [sys.executable, "-B", str(HERE / "verify_audit_parameters.py"), database,
+                      marker, str(run / "probe.log"), str(run / "audit-before.log")]
+            _, output = capture("audit-check", [*verify, str(run / "audit-after.log")])
+            report = json.loads(output)
+            read_audit("audit-missing", marker + "-missing")
+            _, negative = capture("audit-missing-check", [*verify, str(run / "audit-missing.log")], expected=1)
+            check(f"{marker}-1024 应读回一条审计记录，实得 0 条。" in negative, "缺行对照未命中本轮预期断言。")
+            report["migrationCounts"] = {kind: len(ids) for kind, ids in migration_ids.items()}
+            (run / "assertions.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+            return
+
+        if mode == "db07":
             code, output = run_entry("probe", PROBE, "tenant-roles")
             final = snapshot("tenant-roles-final")
             check(code == 0, "DB-07 定向入口失败。")
@@ -441,7 +466,7 @@ def prepare_packages(run, config, capture, batch, manifest):
     return packages
 
 
-def validate(run, work, dotnet, batch, manifest, tenant_roles):
+def validate(run, work, dotnet, batch, manifest, mode):
     env = dict(os.environ)
     for name in ("DOTNET_STARTUP_HOOKS", "DOTNET_HOST_TRACE", "DOTNET_HOST_TRACEFILE"):
         env.pop(name, None)
@@ -488,7 +513,7 @@ def validate(run, work, dotnet, batch, manifest, tenant_roles):
                         "-p:RestoreAdditionalProjectFallbackFolders=", "-p:DisableImplicitNuGetFallbackFolder=true"])
     capture("build", [dotnet, "build", *args, "--no-restore"])
     inventory = verify_graphs(run, work, artifacts, (MIGRATOR, PROBE), dotnet, capture, package_inputs)
-    run_databases(run, env, capture, artifacts, dotnet, inventory, run.name.removeprefix("run-"), tenant_roles)
+    run_databases(run, env, capture, artifacts, dotnet, inventory, run.name.removeprefix("run-"), mode)
 
 
 def main():
@@ -497,12 +522,12 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
     inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
-    parser.add_argument("--mode", choices=("db05", "db07"), default="db05",
-                        help="db05 验证双库仓储，db07 验证共享 Default 的角色租户隔离")
+    parser.add_argument("--mode", choices=("db05", "db07", "audit"), default="db05",
+                        help="db05 验证双库仓储，db07 验证角色隔离，audit 验证旧库审计参数落库")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
-    if args.mode == "db07" and args.batch is not None:
-        parser.error("DB-07 使用公开包。")
+    if args.mode != "db05" and args.batch is not None:
+        parser.error("角色隔离和审计参数验收使用公开包。")
     dotnet = shutil.which(args.dotnet)
     check(dotnet is not None, "未找到 dotnet。")
     dotnet = str(Path(dotnet).resolve())
@@ -514,7 +539,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="r5-dbcontext-target.") as temp:
             work = Path(temp).resolve()
             (run / "workpath").write_text(str(work) + "\n")
-            validate(run, work, dotnet, args.batch, args.manifest, args.mode == "db07")
+            validate(run, work, dotnet, args.batch, args.manifest, args.mode)
     except Exception as error:
         (run / "outcome.txt").write_text(f"failed: {error}\n")
         raise

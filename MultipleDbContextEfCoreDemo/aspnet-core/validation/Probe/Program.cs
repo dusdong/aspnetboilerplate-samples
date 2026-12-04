@@ -42,9 +42,10 @@ internal static class Program
         }
 
         var tenantRoles = args is ["tenant-roles"];
-        if (args.Length != 0 && !tenantRoles)
+        var auditParameters = args is ["audit-parameters"];
+        if (args.Length != 0 && !tenantRoles && !auditParameters)
         {
-            throw new ArgumentException("只接受 inspect-assets、tenant-roles 或无参数运行。");
+            throw new ArgumentException("只接受 inspect-assets、tenant-roles、audit-parameters 或无参数运行。");
         }
 
         var defaultConnection = RequiredEnv("ConnectionStrings__Default");
@@ -56,11 +57,17 @@ internal static class Program
             && !string.Equals(defaultDatabase, secondDatabase, StringComparison.OrdinalIgnoreCase),
             "需要指向不同的两个验收数据库。");
         Emit("runtime", new { RuntimeInformation.FrameworkDescription, architecture = RuntimeInformation.ProcessArchitecture.ToString() });
-        using var bootstrapper = AbpBootstrapper.Create(tenantRoles ? typeof(TenantRoleProbeModule) : typeof(ProbeModule));
+        using var bootstrapper = AbpBootstrapper.Create(tenantRoles || auditParameters ? typeof(TenantRoleProbeModule) : typeof(ProbeModule));
         var ioc = bootstrapper.IocManager;
         try
         {
             bootstrapper.Initialize();
+            if (auditParameters)
+            {
+                await AuditParameterProbe.Run(ioc, defaultConnection, defaultDatabase, marker);
+                return 0;
+            }
+
             if (tenantRoles)
             {
                 await TenantRoleProbe.Run(ioc, defaultConnection, defaultDatabase, marker);

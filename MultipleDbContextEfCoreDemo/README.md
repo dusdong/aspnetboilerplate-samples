@@ -77,3 +77,15 @@ python3 -B aspnet-core/validation/test_db07_verifier.py -v
 * Run application with F5.
 * You can see peole and course list.
 * You can create a new person here.
+
+### 审计参数在 Default 历史列中的存储
+
+使用上述 SDK、共享运行时、公开源及隔离 SQL Server 镜像，在本目录运行：
+
+```bash
+python3 -B aspnet-core/validation/verify-r5.py --mode audit --output /绝对路径/审计参数验收回执
+```
+
+入口从独立空缓存还原公开 R5，构建 Probe 和 Migrator 并运行双库迁移。种子 Default 租户管理员在同一个 Castle 代理上调用两次 `EchoAsync`。合成文本中的两个标记各异，实际审计序列化长度分别为 1024 和 1025 个 ASCII 字符。调用方逐次核对全文返回值；作用域结束后，由独立 SQL 连接按本轮标记读取历史列、行 ID、租户、用户、服务、方法、字节数及参数原文。
+
+`audit-before.log` 和 `audit-after.log` 保存两次 SQL 读数；`probe.log` 保存原始输入、返回值和存储类型，`assertions.json` 保留逐行核对结果。满长参数应原样保存，超长参数应为完整原文的前 1021 字符加 `...`，各占 2048 字节。另以未写入的标记查询同一数据库，再将空读数与刚才成功的业务回执交给同一核验命令；`audit-missing-check.log` 应指出对应标记为零行，子进程退出 1。各项验收及隔离对照符合预期时，总命令退出 0 并回收容器和临时缓存。
