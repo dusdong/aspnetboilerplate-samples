@@ -96,6 +96,35 @@ cd "src/$entry/bin/Release/$tfm"
 
 现有 `SimpleTaskSystem.Tests` 使用原版入口，默认项目引用属性即可运行。nuget.org 当前缺 `Du.Abp.TestBase 10.5.4` 与 `Du.Abp.AspNetCore.TestBase 10.5.4`，R5 测试套件未执行。历史 `SimpleTaskSystem.Web.Tests` 位于解决方案之外，定向构建因缺失 `SimpleTaskSystem.Web.Mvc` 失败，未执行用例。
 
+### 恢复点后的任务补录与升级审计参数
+
+在 SimpleTaskSystem 目录运行下列命令。需要 Python 3.10+、Bash、Docker（可运行 Linux AMD64 SQL Server 2022）、.NET SDK 10.0.404 以及 .NET / ASP.NET Core 8 和 10 的共享运行时。若原版 8 的运行时单独安装，将 `STS_DOTNET8` 设为其 `dotnet` 可执行文件的绝对路径。构建目录与两个回执目录均使用新路径。
+
+```bash
+work=$(mktemp -d)
+bash validation/build.sh "$work/release"
+python3 -B validation/restore.py "$work/release" "$work/restore"
+python3 -B validation/audit.py "$work/release" "$work/audit"
+```
+
+构建从 nuget.org 选择原版 ABP 9.1.0、公开 R5 10.5.4，分别生成 Host 和 Migrator。B 额外构建带 `ObserveTaskAudit=true` 的 R5 Host。它只记录本次标记匹配的创建调用，随即调用原审计存储，记录位置由验收入口传入。每轮使用独立 SQL 容器、库、标记和环回端口。完成后 Host 停止、容器及其卷回收。输出目录保留脱敏 HTTP、完整 SQL 读数、实际入口及包摘要。备份文件在 A 的专用卷内，回执保留备份集、SHA-256 和校验结果。
+
+**A 的只读清单。** `backup.json` 是停写备份时的读数，`source.json` 是升级后停写快照。首次清单应恰有一笔更新和一笔创建。采集器核对库身份、迁移、标记、备份任务 ID 和指派账号后，才向恢复库原版 Host 补录。两个真实 ID 分别按标记从 SQL 读回，创建时间和两库登录另列。下列命令可仅用回执重算清单。
+
+```bash
+a="$work/restore"
+python3 -B validation/reconcile.py "$a/backup.json" "$a/source.json" "$a/before.json"
+python3 -B validation/reconcile.py "$a/backup.json" "$a/source-final.json" "$a/after.json"
+```
+
+**B 的现场与重放。** `legacy-audit.json` 和 `retained-audit.json` 保存迁移前后的短任务审计原行。另一次短请求用于测量序列化开销。两笔正式创建分别使用不同标记，业务结果见 `http.json`、`final.json`，持久化前原文见 `server.jsonl`，独立 SQL 全文和字节数见 `audit-rows.json`。正常命令应报告两笔并退出 0。指定等长错文副本时，应指出超长记录标记和“审计全文差异”并退出 1。
+
+```bash
+b="$work/audit"
+python3 -B validation/audit_replay.py "$b"
+python3 -B validation/audit_replay.py "$b" --sql "$b/wrong-text.json"
+```
+
 ### 登录与续期
 
 `AppAuthService` 调用 `POST /api/TokenAuth/Authenticate`，保存访问令牌和用于 SignalR 的加密访问令牌。应用从根模块注册 `AbpHttpInterceptor`，任务代理通过 Angular `HttpClient` 发出请求，由拦截器从令牌存储补入 Bearer。Host 使用 `JwtBearer` 验证访问令牌，样例配置的有效期为一天。

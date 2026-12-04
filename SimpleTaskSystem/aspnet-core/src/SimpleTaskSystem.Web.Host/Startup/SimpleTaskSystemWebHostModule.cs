@@ -8,7 +8,7 @@ namespace SimpleTaskSystem.Web.Host.Startup
 {
     [DependsOn(
        typeof(SimpleTaskSystemWebCoreModule))]
-    public class SimpleTaskSystemWebHostModule: AbpModule
+    public partial class SimpleTaskSystemWebHostModule: AbpModule
     {
         private readonly IWebHostEnvironment _env;
         private readonly IConfigurationRoot _appConfiguration;
