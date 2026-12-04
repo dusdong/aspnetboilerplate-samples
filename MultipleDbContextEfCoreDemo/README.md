@@ -68,7 +68,7 @@ python3 -B aspnet-core/validation/test_db07_verifier.py -v
 python3 -E -S -B aspnet-core/validation/test_audit_parameters.py -v
 ```
 
-四例逐名调用 SQL 实跑使用的参数核验器。完整回执应返回两条归属正确的记录。另三例各自只删除一行、替换超长记录中保留的一个 ASCII 字符，或改动一行的用户 ID，并核对具体拒绝原因。四例均通过时命令退出 `0`。[历史列的 SQL 复跑](#审计参数在-default-历史列中的存储)
+四个 ASCII 用例调用 SQL 实跑使用的参数核验器。完整回执应返回两条归属正确的记录。另三例各自只删除一行、替换超长记录中保留的一个 ASCII 字符，或改动一行的用户 ID，并核对具体拒绝原因。另有两个中文用例重放正式原件并核对等长错文的诊断。六例均通过时命令退出 `0`。[中文 SQL 与归档原件](#中文审计参数的历史列边界) · [历史列的 SQL 复跑](#审计参数在-default-历史列中的存储)
 
 ## How To Run
 
