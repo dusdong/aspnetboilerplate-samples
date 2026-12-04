@@ -63,6 +63,31 @@ public class ProbeService(ProbeCalls calls) : IProbeService
     }
 }
 
+public interface IUnitOfWorkProbeService : IApplicationService
+{
+    Task<int> ReadAsync();
+}
+
+public class UnitOfWorkProbeService(ProbeCalls calls, IUnitOfWorkManager manager) : IUnitOfWorkProbeService
+{
+    [UnitOfWork]
+    public Task<int> ReadAsync()
+    {
+        var trace = calls.Active;
+        trace.Add("target-start");
+        var current = manager.Current;
+        trace.Add(current is { IsDisposed: false } ? "uow-active" : "uow-missing",
+            $"type={current?.GetType().FullName ?? "(null)"}, disposed={current?.IsDisposed}");
+        if (current is not null)
+        {
+            current.Completed += (_, _) => trace.Add("uow-completed");
+            current.Failed += (_, _) => trace.Add("uow-failed");
+            current.Disposed += (_, _) => trace.Add("uow-disposed");
+        }
+        return (Task<int>)trace.Original!;
+    }
+}
+
 public class PlainService(ProbeCalls calls)
 {
     public int Read()

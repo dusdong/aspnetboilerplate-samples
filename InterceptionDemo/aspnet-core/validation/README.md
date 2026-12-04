@@ -1,6 +1,6 @@
 # 默认计时拦截器验收
 
-定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的原十个场景、INT-08 并发隔离、INT-06 的两个取消场景和 INT-07 的两个审计组合场景。原十例覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
+定向入口使用实际的 `InterceptionDemoApplicationModule` 和 Castle 容器，运行 INT-01 至 INT-05 的原十个场景、INT-08 并发隔离、INT-06 的两个取消场景和 INT-07 的审计、工作单元各两个场景。原十例覆盖代理参与、同步返回、两种异步完成顺序及同步和异步异常传播。
 
 | 组合 | 依赖 | 共享运行时 |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ capture probe "$runtime" "$output/InterceptionProbe.dll"
 BASH
 ```
 
-验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十五个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=15`、`passed=15`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十五个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
+验收时逐组核对 `probe.log` 的 `case` 原始记录。每组的十七个约定场景各应有且仅有一条 `PASS`，每组的 `summary` 应报告 `executed=17`、`passed=17`、`failed=0`。探针分别检查覆盖与断言结果，`coverage` 行列出漏跑、重复或未约定的场景标识。十七个约定场景各执行一次且全部通过，探针才退出 `0`。[约定的场景标识](InterceptionProbe/Program.cs)
 
 保存两个入口各自的依赖图和 Release 依赖清单。R5 入口使用五个本轮维护包和四个沿用包。公开验收用 `verified-downloads.json` 的实际下载 SHA-256、`package-evidence.json` 的所选成员 SHA-256 对账，本地候选验收用冻结清单的版本和归档 SHA-256 对账。核对参照程序集和运行时 DLL 的包内成员、Release 输出与 `assembly` 行记录的实际核心路径和 SHA-256。命令结束前需要取证的缓存和 Release 实物可在 `capture probe` 后复制到独立回执目录，临时工作目录将在退出时回收。
 
@@ -135,3 +135,5 @@ BASH
 `INT-06-task-cancellation` 和 `INT-06-generic-cancellation` 分别调用 `ActAsync` 和 `ReadAsync`。各自以本次已请求取消的令牌取消原任务。`target-canceled` 应记录原任务为 `Canceled`、代理仍待完成。后置动作结束一次后，`caller-observed-cancellation` 应记录代理为 `Canceled`，异常为 `OperationCanceledException` 或其派生类型，`tokenMatches` 与 `tokenCanceled` 均为 `True`。核对每例有且仅有一次动作起止，成功计时事件为零。
 
 `INT-07-audit-success` 和 `INT-07-audit-fault` 在同一真实代理的 `ReadAsync` 上分别验证成功和目标异常。探针仅在这两例允许匿名审计，记录型 `IAuditingStore` 接收经典 ABP 的实际写入。每例对照 `proxy-chain`、调用方结果、`audit-delta` 和 `audit-write`。两例均应新增一条 `InterceptionProbe.ProbeService.ReadAsync` 的审计记录，后置动作各开始和结束一次。成功时读回 1729，计时一次且记录无异常。失败时代理为 `Faulted`，计时为零，目标、调用方和审计记录中的异常类型与本次标记一致。
+
+`INT-07-uow-success` 与 `INT-07-uow-fault` 通过同一专用服务的 `[UnitOfWork] ReadAsync` 观察工作单元生命周期。每例从空的调用方 `Current` 开始，在目标内记录活动实例类型并订阅其事件。成功时返回 1729，计时一次，触发 `Completed` 后 `Disposed`。异常时调用方收到本次标记的 `ProbeFault`，代理为 `Faulted`，计时零次，触发 `Failed` 后 `Disposed`。两例各有一次后置动作起止，调用后 `Current` 均为空。数据库实际提交与回滚另见双库样例 DB-05。

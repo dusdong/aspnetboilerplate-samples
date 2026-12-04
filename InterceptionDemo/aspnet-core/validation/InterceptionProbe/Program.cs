@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Abp;
 using Abp.Auditing;
 using Abp.Dependency;
+using Abp.Domain.Uow;
 using Castle.Core.Logging;
 using Castle.DynamicProxy;
 using Castle.MicroKernel.Registration;
@@ -30,7 +31,9 @@ var expectedCases = new HashSet<string>(StringComparer.Ordinal)
     "INT-06-task-cancellation",
     "INT-06-generic-cancellation",
     "INT-07-audit-success",
-    "INT-07-audit-fault"
+    "INT-07-audit-fault",
+    "INT-07-uow-success",
+    "INT-07-uow-fault"
 };
 var caseRuns = new Dictionary<string, int>(StringComparer.Ordinal);
 var passed = 0;
@@ -50,6 +53,7 @@ try
     ioc.IocContainer.Register(
         Component.For<ProbeCalls>().Instance(calls),
         Component.For<IProbeService>().ImplementedBy<ProbeService>(),
+        Component.For<IUnitOfWorkProbeService>().ImplementedBy<UnitOfWorkProbeService>(),
         Component.For<PlainService>());
 
     using var target = ioc.ResolveAsDisposable<IProbeService>();
@@ -125,6 +129,13 @@ try
     {
         auditing.Object.IsEnabledForAnonymousUsers = false;
     }
+
+    using var uowTarget = ioc.ResolveAsDisposable<IUnitOfWorkProbeService>();
+    using var uowManager = ioc.ResolveAsDisposable<IUnitOfWorkManager>();
+    await Run("INT-07-uow-success", nameof(IUnitOfWorkProbeService.ReadAsync),
+        trace => VerifyUnitOfWorkCall(trace, uowTarget.Object, uowManager.Object, failTarget: false));
+    await Run("INT-07-uow-fault", nameof(IUnitOfWorkProbeService.ReadAsync),
+        trace => VerifyUnitOfWorkCall(trace, uowTarget.Object, uowManager.Object, failTarget: true));
 }
 catch (Exception exception)
 {
@@ -302,6 +313,59 @@ static async Task VerifyAuditedCall(CallTrace trace, IProbeService target, Recor
     }
     else
         Check(record.Exception is null, "成功调用的审计记录应无异常。");
+}
+
+static async Task VerifyUnitOfWorkCall(CallTrace trace, IUnitOfWorkProbeService target, IUnitOfWorkManager manager, bool failTarget)
+{
+    var chain = InterceptorTypes(target);
+    trace.Add("proxy-chain", string.Join(", ", chain.Select(type => type.ToString())));
+    var before = manager.Current;
+    trace.Add("caller-before", $"current={before?.GetType().FullName ?? "(null)"}");
+    Check(before is null, "调用前应无外层工作单元。");
+
+    var source = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    trace.Original = source.Task;
+    var context = new ControlledContext();
+    var proxy = context.Invoke(target.ReadAsync);
+    trace.Add("caller-received-task", $"original={source.Task.Status}, proxy={proxy.Status}");
+    Check(!ReferenceEquals(proxy, source.Task) && !proxy.IsCompleted, "调用方应取得待完成的代理任务。");
+
+    var fault = failTarget ? NewFault(trace) : null;
+    if (fault is null)
+    {
+        source.SetResult(ProbeService.ExpectedValue);
+        trace.Add("target-terminal", $"{source.Task.Status}, value={source.Task.Result}");
+    }
+    else
+    {
+        source.SetException(fault);
+        trace.Add("target-terminal", $"{source.Task.Status}, {FaultDetail(fault)}");
+    }
+
+    await context.DispatchUntilAsync(proxy);
+    if (fault is null)
+    {
+        var value = await proxy;
+        trace.Add("caller-completed", $"proxy={proxy.Status}, value={value}");
+        Check(value == ProbeService.ExpectedValue, "调用方没有读回原任务的值。");
+    }
+    else
+    {
+        var observed = await CaptureFaultAsync(proxy, async task => await (Task<int>)task);
+        trace.Add("caller-faulted", $"proxy={proxy.Status}, {FaultDetail(observed)}");
+        VerifyFault(fault, observed);
+        Check(proxy.IsFaulted, "代理任务应进入 Faulted。");
+    }
+
+    var after = manager.Current;
+    trace.Add("caller-after", $"current={after?.GetType().FullName ?? "(null)"}");
+    Check(after is null, "调用结束后环境中仍有工作单元。");
+    if (fault is null)
+        trace.Expect("caller-before", "target-start", "uow-active", "action-start", "caller-received-task", "target-terminal",
+            "action-end", "timing", "uow-completed", "uow-disposed", "caller-completed", "caller-after");
+    else
+        trace.Expect("caller-before", "target-start", "uow-active", "action-start", "caller-received-task", "target-terminal",
+            "action-end", "uow-failed", "uow-disposed", "caller-faulted", "caller-after");
 }
 
 static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original, Action complete,
