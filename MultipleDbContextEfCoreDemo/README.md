@@ -114,7 +114,7 @@ python3 -B aspnet-core/validation/verify-r5.py --mode audit-rollback --output /�
 
 ### 回滚审计的唯一调用方终态
 
-在本目录用 Python 标准库执行四个具名用例。核验器在每次调用的日志中合计 `caller-return` 和 `caller-exception`，恰有一个终态时再核对类型、标记及返回 ID 或异常。离线回归分别覆盖完整回执、缺少失败审计，以及成功和回滚日志各自混入相反终态。四例均按预期判定时退出 `0`。
+在本目录用 Python 标准库执行六个具名用例。核验器在每次调用的日志中合计 `caller-return` 和 `caller-exception`，恰有一个终态时再核对类型、标记及返回 ID 或异常。同一次调用的 `person-in-transaction` 须早于该终态，两条观测之间允许有其他运行记录。六例覆盖完整回执、缺少失败审计、两个方向的终态冲突，以及成功和回滚各自的事件倒序。全部通过时退出 `0`。
 
 ```sh
 python3 -E -S -B aspnet-core/validation/test_audit_rollback.py -v

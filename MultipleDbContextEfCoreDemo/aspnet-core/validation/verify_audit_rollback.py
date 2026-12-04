@@ -30,8 +30,8 @@ def verify_call(database, tag, failed, owner, log, snapshot):
     require(inside["database"] == database and inside["id"] > 0 and inside["marker"] == tag
             and inside["count"] == 1 and inside["transaction"] and inside["unit"],
             f"{tag} 缺少按本次 ID 和标记取得的一条事务内记录。")
-    outcomes = [event["observation"] for event in events
-                if event["observation"] in ("caller-return", "caller-exception")]
+    names = [event["observation"] for event in events]
+    outcomes = [name for name in names if name in ("caller-return", "caller-exception")]
     require(len(outcomes) == 1, f"{tag} 需要唯一调用方终态，实得 {outcomes}。")
     if failed:
         caller = one("caller-exception")
@@ -40,6 +40,9 @@ def verify_call(database, tag, failed, owner, log, snapshot):
     else:
         caller = one("caller-return")
         require(caller == {"marker": tag, "id": inside["id"]}, f"{tag} 的调用方返回值不符。")
+    terminal = outcomes[0]
+    require(names.index("person-in-transaction") < names.index(terminal),
+            f"{tag} 的 person-in-transaction 晚于 {terminal}。")
     persons = [row for row in sql_rows(snapshot, "PERSON") if row[1] == tag]
     require(persons == ([] if failed else [[str(inside["id"]), tag]]),
             f"{tag} 提交或回滚后的 Person 实际行不符：{persons}。")

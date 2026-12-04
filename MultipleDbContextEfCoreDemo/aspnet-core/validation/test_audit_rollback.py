@@ -53,7 +53,21 @@ class AuditRollbackTests(unittest.TestCase):
         self.assertEqual(str(error.exception), reason)
 
     def test_complete_receipt(self):
+        for scenario, log in self.logs.items():
+            session, inside, caller = log.splitlines()
+            self.logs[scenario] = "\n".join([session, inside, "普通运行输出", event("runtime", {"stage": "probe"}), caller])
         self.assertEqual(self.verify_receipt(), self.expected)
+
+    def assert_reversed_read(self, scenario, terminal):
+        session, inside, caller = self.logs[scenario].splitlines()
+        self.logs[scenario] = "\n".join([session, caller, inside])
+        self.assert_rejected(f"offline-{scenario} 的 person-in-transaction 晚于 {terminal}。")
+
+    def test_commit_read_after_return(self):
+        self.assert_reversed_read("commit", "caller-return")
+
+    def test_rollback_read_after_exception(self):
+        self.assert_reversed_read("rollback", "caller-exception")
 
     def test_missing_failure_audit(self):
         self.final = self.after_commit
