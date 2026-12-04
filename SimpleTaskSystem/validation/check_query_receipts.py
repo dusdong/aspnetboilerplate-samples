@@ -7,9 +7,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from lab import read, require, write
+
+EXPECTED_CASES = ("归档两笔", "错误数据库", "HTTP 500", "错误方法", "错误筛选", "提前读回", "SQL 等长错文")
 
 
 def check(folder):
@@ -71,6 +74,11 @@ def check(folder):
             invoke(name, inputs, diagnostic)
 
     invoke("SQL 等长错文", folder, marker + " 审计全文差异", ["--sql", str(folder / "wrong-text.json")])
+    counts = Counter(row["case"] for row in cases)
+    issues = [f"缺少 {name}" for name in EXPECTED_CASES if not counts[name]]
+    issues.extend(f"重复 {name}（{count} 次）" for name, count in counts.items() if count > 1)
+    issues.extend(f"清单外 {name}" for name in counts if name not in EXPECTED_CASES)
+    require(not issues, "查询七例执行不完整，" + "，".join(issues))
     return {"manifestSha256": hashlib.sha256(manifest).hexdigest(), "verifiedFiles": len(originals),
             "cases": cases, "elapsedSeconds": round(time.perf_counter() - started, 6)}
 
@@ -79,4 +87,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="主仓 simpletasksystem-upgraded-audit 正式回执目录")
     args = parser.parse_args()
-    print(json.dumps(check(args.folder), ensure_ascii=False, indent=2))
+    try:
+        report = check(args.folder)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    print(json.dumps(report, ensure_ascii=False, indent=2))

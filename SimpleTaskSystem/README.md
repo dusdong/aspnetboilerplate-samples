@@ -135,6 +135,8 @@ python3 -E -S -B aspnetboilerplate-samples/SimpleTaskSystem/validation/check_que
   docs/validation/simpletasksystem-upgraded-audit
 ```
 
+成功回执中 `verifiedFiles` 为 14，`cases` 按实际完成的重放记录。入口核对归档两笔、错误数据库、HTTP 500、错误方法、错误筛选、提前读回、SQL 等长错文各出现一次。归档两笔退出 0，六个反例各退出 1 且诊断符合预期时，总入口退出 0。若漏跑或重复替代，总入口非零退出并列出缺失、重复或清单外的名称。
+
 在 SimpleTaskSystem 目录使用前节的构建目录运行分段演练，输出目录须为新路径。第一段在更新提交后记录独立 SQL 并结束 Host。第二段重启原版 Host，用同一账号重新登录、重新读取两个库，按中间清单创建唯一剩余任务。补录后的新会话再读两笔任务。省略开关仍运行连续补录。
 
 ```bash
