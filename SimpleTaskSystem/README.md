@@ -167,6 +167,24 @@ bash validation/build.sh "$work/release"
 python3 -B validation/restore.py "$work/release" "$work/different-ids" --interrupt-after-update --different-task-ids
 ```
 
+#### 创建已提交后重启接续
+
+从已初始化 Samples 的主仓根目录运行离线分支对照。终态输入应得到零待办、零任务写调用，中间输入应只调用一次创建。
+
+```bash
+python3 -E -S -B aspnetboilerplate-samples/SimpleTaskSystem/validation/check_create_handoff.py branch \
+  docs/validation/simpletasksystem-restored-task-ids/sql
+```
+
+从 SimpleTaskSystem 目录运行三段原版 Host 演练。第二段收到创建响应后，取证方用独立 SQL 见证新行，随后扣留确认并结束 Host。第三段重新登录、读取两库、重算清单，再查询任务。发送前的尝试保存在 `task-attempts.json`，响应保存在 `http.json`。此场景模拟单操作者在确认前中断。
+
+```bash
+work=$(mktemp -d)
+bash validation/build.sh "$work/release"
+python3 -B validation/restore.py "$work/release" "$work/created" --interrupt-after-update --interrupt-after-create
+python3 -E -S -B validation/check_create_handoff.py receipt "$work/created"
+```
+
 ### 登录与续期
 
 `AppAuthService` 调用 `POST /api/TokenAuth/Authenticate`，保存访问令牌和用于 SignalR 的加密访问令牌。应用从根模块注册 `AbpHttpInterceptor`，任务代理通过 Angular `HttpClient` 发出请求，由拦截器从令牌存储补入 Bearer。Host 使用 `JwtBearer` 验证访问令牌，样例配置的有效期为一天。

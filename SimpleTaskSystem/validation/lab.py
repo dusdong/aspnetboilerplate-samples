@@ -46,6 +46,7 @@ class Lab:
         self.identity = {"run": self.run, "image": IMAGE, "container": self.name, "database": self.db,
                          "entries": {}, "processes": []}
         self.http = []
+        self.task_attempts = []
         self.opener = build_opener(ProxyHandler({}))
 
     @contextmanager
@@ -143,7 +144,7 @@ END;"""
         require(code == 0, f"{mode} Migrator 退出 {code}")
 
     @contextmanager
-    def host(self, mode, db):
+    def host(self, mode, db, stage=None):
         args, folder = self.entry(mode, "Web.Host")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -156,6 +157,8 @@ END;"""
         self.token = None
         proc = subprocess.Popen(args, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.context = {"database": db, "mode": mode, "hostPid": proc.pid}
+        if stage:
+            self.context["stage"] = stage
         try:
             for _ in range(100):
                 require(proc.poll() is None, f"{mode} Host 提前退出 {proc.returncode}")
@@ -185,12 +188,20 @@ END;"""
             headers["Authorization"] = "Bearer " + self.token
         req = Request(self.url + path, method=verb, headers=headers,
                       data=json.dumps(data).encode() if data is not None else None)
+        attempt = None
+        if "stage" in self.context and "/Task/" in path and verb != "GET":
+            attempt = len(self.task_attempts) + 1
+            self.task_attempts.append(dict(self.context, attempt=attempt, method=verb, path=path, request=data,
+                                           marker=(data or {}).get("description", self.run + "-old")))
+            write(self.out / "task-attempts.json", self.task_attempts)
         with self.opener.open(req, timeout=30) as response:
             raw = response.read()
             payload = json.loads(raw) if raw else {}
             require(payload.get("success", True), "业务失败 " + path)
             result = payload.get("result")
             item = dict(self.context, method=verb, path=path, status=response.status)
+            if attempt is not None:
+                item["attempt"] = attempt
             if path.endswith("/Authenticate"):
                 item.update(userId=result["userId"])
             elif path.endswith("/GetCurrentLoginInformations"):

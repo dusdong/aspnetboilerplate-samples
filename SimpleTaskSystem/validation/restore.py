@@ -11,12 +11,34 @@ def api_matches(api, sql):
     require(normalize(api, [a for a, _ in keys]) == normalize(sql, [b for _, b in keys]), "GetTasks 与独立 SQL 不符")
 
 
-def create_and_read(lab, item, owner):
-    require(item["action"] == "创建", "清单未要求创建")
-    row = item["source"]
-    lab.create(row["Description"], row["AssignedUserId"])
+def resume_tasks(report, complete, create):
+    for item in report["items"]:
+        action = item["action"]
+        if action == "更新":
+            complete(item["target"]["Id"])
+        elif action == "创建":
+            row = item["source"]
+            create(row["Description"], row["AssignedUserId"])
+        else:
+            require(action == "一致", f"未知任务操作 {action}")
+
+
+def fresh_read(lab, owner):
     require(lab.login() == owner, "新会话账号不符")
     return lab.tasks()
+
+
+class CreateConfirmationWithheld(Exception):
+    """模拟采集方已见证提交，但接续方尚未收到创建确认。"""
+
+
+def interrupting_create(lab, target, marker, user):
+    lab.create(marker, user)
+    committed = lab.snapshot(target, "create-committed")
+    rows = [r for r in committed["tasks"] if r["Description"] == marker]
+    require(len(rows) == 1 and rows[0]["AssignedUserId"] == user and rows[0]["State"] == 1,
+            marker + " 创建中断点缺少唯一已提交任务")
+    raise CreateConfirmationWithheld()
 
 
 def prepare_id_gap(lab, restored, source_id):
@@ -39,7 +61,7 @@ def prepare_id_gap(lab, restored, source_id):
             and rows == restored["tasks"], "恢复库自增准备读数或任务行不符")
 
 
-def run(lab, interrupted=False, different_ids=False):
+def run(lab, interrupted=False, different_ids=False, stop_after_create=False):
     db = lab.db
     target = db + "_restore"
     old, new = lab.run + "-old", lab.run + "-new"
@@ -77,7 +99,7 @@ def run(lab, interrupted=False, different_ids=False):
 RESTORE DATABASE [{target}] FROM DISK=N'{path}' WITH
 MOVE N'{logical['ROWS']}' TO N'/var/opt/mssql/data/{target}.mdf',
 MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOVERY""")
-    with lab.host("original", target):
+    with lab.host("original", target, "update" if stop_after_create else None):
         require(lab.login() == owner, "补录账号不符")
         api = lab.tasks()
         restored = lab.snapshot(target, "before")
@@ -95,10 +117,12 @@ MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOV
                     and rows[0]["State"] == 2 and rows[0]["AssignedUserId"] == owner,
                     "中断点应只含已完成的原任务")
         else:
-            api = create_and_read(lab, before["items"][1], owner)
+            row = before["items"][1]["source"]
+            lab.create(row["Description"], row["AssignedUserId"])
+            api = fresh_read(lab, owner)
 
     if interrupted:
-        with lab.host("original", target):
+        with lab.host("original", target, "create" if stop_after_create else None):
             require(lab.login() == owner, "接续账号不符")
             fresh_source = lab.snapshot(db, "source-resumed")
             fresh_target = lab.snapshot(target, "target-resumed")
@@ -107,7 +131,27 @@ MOVE N'{logical['LOG']}' TO N'/var/opt/mssql/data/{target}.ldf', CHECKSUM, RECOV
             write(lab.out / "plan-resumed.json", middle)
             require(middle["pending"] == 1 and [i["action"] for i in middle["items"]] == ["一致", "创建"],
                     "接续清单应只剩一笔创建")
-            api = create_and_read(lab, middle["items"][1], owner)
+            if stop_after_create:
+                try:
+                    resume_tasks(middle, lab.complete, lambda marker, user: interrupting_create(lab, target, marker, user))
+                except CreateConfirmationWithheld:
+                    pass  # 此段直接结束 Host；下一段重新登录、从数据库决定操作。
+                else:
+                    raise ValueError("创建确认未中断")
+            else:
+                resume_tasks(middle, lab.complete, lab.create)
+                api = fresh_read(lab, owner)
+    if stop_after_create:
+        with lab.host("original", target, "resume"):
+            require(lab.login() == owner, "第三段会话账号不符")
+            source_now = lab.snapshot(db, "source-after-create")
+            target_now = lab.snapshot(target, "target-after-create")
+            require(source_now["tasks"] == source["tasks"], "第三段升级侧停写快照已改变")
+            resumed = plan(backup, source_now, target_now)
+            write(lab.out / "plan-after-create.json", resumed)
+            require(resumed["pending"] == 0, "创建后接续仍有待办")
+            resume_tasks(resumed, lab.complete, lab.create)
+            api = lab.tasks()
     final_source = lab.snapshot(db, "source-final")
     final_target = lab.snapshot(target, "after")
     require(final_source["tasks"] == source["tasks"], "升级侧停写快照已改变")
@@ -138,10 +182,16 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--interrupt-after-update", action="store_true", help="更新提交后结束 Host，重启后按新清单接续")
     parser.add_argument("--different-task-ids", action="store_true", help="在中断接续演练中推进恢复库自增计数，核对两库新 ID 不同")
+    parser.add_argument("--interrupt-after-create", action="store_true", help="在分段演练的创建提交后暂扣确认，再启动第三段")
     args = parser.parse_args()
     if args.different_task_ids and not args.interrupt_after_update:
         parser.error("--different-task-ids 需要 --interrupt-after-update")
+    if args.interrupt_after_create and not args.interrupt_after_update:
+        parser.error("--interrupt-after-create 需要 --interrupt-after-update")
     args.out.mkdir(mode=0o700)
     with Lab("restore", args.build, args.out.resolve()).start() as lab:
-        run(lab, args.interrupt_after_update, args.different_task_ids)
+        run(lab, args.interrupt_after_update, args.different_task_ids, args.interrupt_after_create)
+    if args.interrupt_after_create:
+        from check_create_handoff import verify
+        print(verify(args.out))
     print("三次待办数为 2 → 1 → 0" if args.interrupt_after_update else "首次 1 项更新、1 项创建；补录后 0 项")
