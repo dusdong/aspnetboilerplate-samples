@@ -25,7 +25,9 @@ var expectedCases = new HashSet<string>(StringComparer.Ordinal)
     "INT-05-sync-fault",
     "INT-05-task-fault",
     "INT-05-generic-fault",
-    "INT-08-overlapping-generic-calls"
+    "INT-08-overlapping-generic-calls",
+    "INT-06-task-cancellation",
+    "INT-06-generic-cancellation"
 };
 var caseRuns = new Dictionary<string, int>(StringComparer.Ordinal);
 var passed = 0;
@@ -98,6 +100,10 @@ try
         trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.TargetFault));
     await Run("INT-08-overlapping-generic-calls", nameof(IProbeService.ReadAsync),
         trace => VerifyOverlappingCalls(trace, target.Object.ReadAsync));
+    await Run("INT-06-task-cancellation", nameof(IProbeService.ActAsync),
+        trace => VerifyTask(trace, target.Object.ActAsync, Completion.TargetCanceled));
+    await Run("INT-06-generic-cancellation", nameof(IProbeService.ReadAsync),
+        trace => VerifyGenericTask(trace, target.Object.ReadAsync, Completion.TargetCanceled));
 }
 catch (Exception exception)
 {
@@ -188,14 +194,14 @@ static void VerifySynchronousSuccess(CallTrace trace, Func<int> invoke, bool int
 static Task VerifyTask(CallTrace trace, Func<Task> invoke, Completion completion)
 {
     var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    return VerifyAsync(trace, invoke, source.Task, source.SetResult, source.SetException, completion);
+    return VerifyAsync(trace, invoke, source.Task, source.SetResult, source.SetException, source.SetCanceled, completion);
 }
 
 static Task VerifyGenericTask(CallTrace trace, Func<Task<int>> invoke, Completion completion)
 {
     var source = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     return VerifyAsync(trace, invoke, source.Task, () => source.SetResult(ProbeService.ExpectedValue),
-        source.SetException, completion, async proxy => await (Task<int>)proxy);
+        source.SetException, source.SetCanceled, completion, async proxy => await (Task<int>)proxy);
 }
 
 async Task VerifyOverlappingCalls(CallTrace scenario, Func<Task<int>> invoke)
@@ -244,7 +250,7 @@ async Task VerifyOverlappingCalls(CallTrace scenario, Func<Task<int>> invoke)
 }
 
 static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original, Action complete,
-    Action<Exception> fault, Completion completion, Func<Task, Task<int>>? readResult = null)
+    Action<Exception> fault, Action<CancellationToken> cancel, Completion completion, Func<Task, Task<int>>? readResult = null)
 {
     trace.Original = original;
     var context = new ControlledContext();
@@ -253,6 +259,28 @@ static async Task VerifyAsync(CallTrace trace, Func<Task> invoke, Task original,
     Check(!ReferenceEquals(original, proxy) && !original.IsCompleted && !proxy.IsCompleted,
         "调用方应先取得独立、待完成的代理任务。");
     trace.Expect("target-start", "action-start", "caller-received-task");
+
+    if (completion == Completion.TargetCanceled)
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        cancel(cancellation.Token);
+        trace.Add("target-canceled", $"original={original.Status}, proxy={proxy.Status}, requested={cancellation.IsCancellationRequested}");
+        Check(original.IsCanceled && !proxy.IsCompleted, "目标取消后，代理应继续等待后置动作。");
+        trace.Expect("target-start", "action-start", "caller-received-task", "target-canceled");
+
+        await context.DispatchUntilAsync(proxy);
+        var observed = await CaptureFaultAsync(proxy, readResult);
+        var canceled = observed as OperationCanceledException;
+        var tokenMatches = canceled?.CancellationToken == cancellation.Token;
+        trace.Add("caller-observed-cancellation", $"proxy={proxy.Status}, exception={observed.GetType().FullName}, " +
+            $"tokenMatches={tokenMatches}, tokenCanceled={canceled?.CancellationToken.IsCancellationRequested}");
+        Check(proxy.IsCanceled && canceled is not null, "调用方应从已取消的代理任务收到取消异常。");
+        Check(tokenMatches, "调用方取消异常的令牌与本次目标取消令牌不符。");
+        trace.Expect("target-start", "action-start", "caller-received-task", "target-canceled",
+            "action-end", "caller-observed-cancellation");
+        return;
+    }
 
     if (completion == Completion.ActionFirst)
     {
@@ -365,7 +393,8 @@ enum Completion
 {
     TargetFirst,
     ActionFirst,
-    TargetFault
+    TargetFault,
+    TargetCanceled
 }
 
 record ConcurrentCall(CallTrace Trace, TaskCompletionSource<int> Source, Task<int> Proxy, ControlledContext Context, int ExpectedValue);
