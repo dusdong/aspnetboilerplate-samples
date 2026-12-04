@@ -42,7 +42,7 @@ internal static class Program
         }
 
         var tenantRoles = args is ["tenant-roles"];
-        var auditParameters = args is ["audit-parameters"];
+        var auditParameters = args is ["audit-parameters" or "audit-zh"];
         var auditRollback = args is ["audit-rollback", "commit" or "rollback"];
         var tenantAuditSetup = args is ["tenant-audit", "prepare"];
         var tenantAuditCall = args is ["tenant-audit", "a" or "b", "commit" or "rollback", _, _];
@@ -86,7 +86,7 @@ internal static class Program
 
             if (auditParameters)
             {
-                await AuditParameterProbe.Run(ioc, defaultConnection, defaultDatabase, marker);
+                await AuditParameterProbe.Run(ioc, defaultConnection, defaultDatabase, marker, args[0] == "audit-zh");
                 return 0;
             }
 

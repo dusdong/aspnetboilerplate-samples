@@ -21,7 +21,7 @@ public class AuditParameterService : IAuditParameterService
 
 internal static class AuditParameterProbe
 {
-    public static async Task Run(IIocManager ioc, string connectionString, string database, string marker)
+    public static async Task Run(IIocManager ioc, string connectionString, string database, string marker, bool chinese)
     {
         var (tenantId, userId) = await ReadSeedAdministrator(connectionString, database);
         ioc.IocContainer.Register(Component.For<IAuditParameterService>().ImplementedBy<AuditParameterService>());
@@ -38,13 +38,13 @@ internal static class AuditParameterProbe
             service = typeof(AuditParameterService).FullName, method = nameof(IAuditParameterService.EchoAsync) });
 
         string Serialize(string value) => serializer.Object.Serialize(new Dictionary<string, object> { ["value"] = value });
-        var overhead = Serialize("").Length;
         foreach (var length in new[] { 1024, 1025 })
         {
             var tag = $"{marker}-{length}";
-            var value = tag.PadRight(length - overhead, 'x');
+            var prefix = chinese ? tag + "中文" : tag;
+            var value = prefix + new string('x', length - Serialize(prefix).Length);
             var serialized = Serialize(value);
-            Check(serialized.Length == length && serialized.All(char.IsAscii), $"合成审计参数未达到 {length} 个 ASCII 字符。");
+            Check(serialized.Length == length && (chinese || serialized.All(char.IsAscii)), $"序列化结果未达到指定的 {length} 个 UTF-16 单元或字符集不符。");
             Emit("audit-input", new { tag, serialized, length });
             var result = await service.Object.EchoAsync(value);
             Check(result == value, $"{tag} 业务返回值不符。");

@@ -443,7 +443,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
             (run / "assertions.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
             return
 
-        if mode == "audit":
+        if mode in ("audit", "audit-zh"):
             database = databases["Default"]
             query = (HERE / "audit-parameters.sql").read_text()
             def read_audit(stage, search_marker):
@@ -451,12 +451,14 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
                         input_label=f"audit-parameters.sql (Marker={search_marker})")
 
             read_audit("audit-before", marker)
-            code, _ = run_entry("probe", PROBE, "audit-parameters")
+            code, _ = run_entry("probe", PROBE, "audit-zh" if mode == "audit-zh" else "audit-parameters")
             check(code == 0, "审计参数 Probe 失败。")
             verify_loaded(run, "probe", inventory[PROBE])
             read_audit("audit-after", marker)
             verify = [sys.executable, "-B", str(HERE / "verify_audit_parameters.py"), database,
                       marker, str(run / "probe.log"), str(run / "audit-before.log")]
+            if mode == "audit-zh":
+                verify.append("--chinese")
             _, output = capture("audit-check", [*verify, str(run / "audit-after.log")])
             report = json.loads(output)
             read_audit("audit-missing", marker + "-missing")
@@ -591,8 +593,8 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
     inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
-    parser.add_argument("--mode", choices=("db05", "db07", "audit", "audit-rollback", "tenant-audit"), default="db05",
-                        help="db05 验证双库仓储，db07 验证角色隔离，audit 验证审计参数边界，audit-rollback 验证业务回滚与失败审计，tenant-audit 验证两租户审计归属")
+    parser.add_argument("--mode", choices=("db05", "db07", "audit", "audit-zh", "audit-rollback", "tenant-audit"), default="db05",
+                        help="db05 验证双库仓储，db07 验证角色隔离，audit 与 audit-zh 分别验证 ASCII 和中文参数边界，audit-rollback 验证业务回滚与失败审计，tenant-audit 验证两租户审计归属")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
     if args.mode != "db05" and args.batch is not None:

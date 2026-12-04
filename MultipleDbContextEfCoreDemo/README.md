@@ -131,3 +131,7 @@ python3 -B aspnet-core/validation/verify-r5.py --mode tenant-audit --output /绝
 本模式冷还原公开包并以 Release 构建。迁移后，探针经租户服务创建使用共享 Default 库的租户 B，通过 Identity 读取默认租户 A 和新租户 B 的管理员。独立 SQL 同时读取两组实际身份和本轮标记的空基线。随后依次执行 A 成功、B 成功、A 回滚、B 回滚。四次均经 `AuditedPersonService.WriteAsync`，事务内按 ID 和标记读取 Person，调用结束并释放作用域后再从新连接读取业务行和审计行。
 
 每轮输出保留在 `run-*` 下。`assertions.json` 列出每笔调用的会话、事务内读数、唯一终态、最终业务行及审计行。`tenant-audit-sql-*.log` 保留各阶段独立 SQL，`tenant-audit-wrong-owner.log` 是只更换最后一条失败审计租户和用户的副本，诊断在 `tenant-audit-wrong-owner-check.log`，该步骤应退出 1，正式命令应退出 0。复核已有原件时可运行 `python3 -B aspnet-core/validation/verify_tenant_audit.py <run目录> <Default库名> <本轮标记前缀> <最终SQL快照路径>`。本结果用于判断审计行的租户与用户归属，Person 以 ID 和标记对账。
+
+### 中文审计参数的历史列边界
+
+在本样例目录运行 `python3 -B aspnet-core/validation/verify-r5.py --mode audit-zh --output "$PWD/audit-zh-evidence"`。沿用公开 R5、SDK 10.0.404 和固定的 SQL Server 2022 镜像。两笔业务输入含不同标记和“中文”，按实际审计序列化结果填充至 1024、1025 个 UTF-16 单元。核对完整业务返回及独立 SQL 中的身份、参数和字节数。`audit-check.log` 记录两笔全文、保留前缀中的汉字表示和从零起算的 UTF-16 偏移。
