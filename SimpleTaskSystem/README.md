@@ -41,6 +41,28 @@ Create & download your project from https://aspnetboilerplate.com/Templates
 
 在 SQL Server 样例库上使用 `R5Sample=true` 可选择 `net10.0`。Host 和 Migrator 沿各自的项目引用链启用同一模式。六个生产项目沿用现有程序集及类型。直接 Du 包使用精确范围 `[10.5.4]`，EF Core SQL Server、Design、Tools 和 JwtBearer 使用精确范围 `[10.0.15]`。前端沿用同一份 Angular 冻结锁和 production 构建。
 
+在存量运行时的隔离迁移演练中，另设 `R5SampleNet9=true` 选择源端 `net9.0`。源端仍使用同一套公开 Du 包和 R5 数据库迁移 ID，EF Core SQL Server、Design 和 Tools 精确固定为 `[9.0.18]`，JwtBearer 精确固定为 `[9.0.10]`。源端启动需要 .NET 和 ASP.NET Core 9 共享运行时。在 SimpleTaskSystem 目录执行以下命令可单独构建源端的两个入口。普通 R5 和验收工具的默认调用沿用 .NET 10。
+
+```bash
+work=$(mktemp -d)
+bash validation/build.sh "$work/source" r5-net9
+```
+
+输出位于 `"$work/source"` 下的 `r5-net9-Migrator` 和 `r5-net9-Web.Host` 目录。
+
+#### R5 同库接续与独立恢复
+
+2026-12-07 自维护演练以 `net9.0` 公开 R5 为已部署源端，目标为 `net10.0` 公开 R5。为复跑新建本轮专用 SQL Server 实例、环回端口和库名，使用随机凭据和同一业务键。
+
+1. 用 .NET 9 Migrator 初始化专用源库。以 `Default` 租户中获 `Pages.Users` 的管理员，在 .NET 9 Host 调用 `POST /api/services/app/User/Create`。用带 Bearer 的 `GET /api/services/app/User/GetAll?Keyword=<业务键>&SkipCount=0&MaxResultCount=10` 和独立 SQL 核对同一用户。
+2. 对源库生成 `COPY_ONLY, CHECKSUM` 备份，从核过 SHA-256 的留存字节恢复到新的候选库。候选库上的两份 .NET 9 入口确认库身份、迁移 ID 和同一授权请求，再保存升级前恢复点。
+3. 在同一候选库运行 .NET 10 Migrator。通过 .NET 10 Host 新会话读回同一键，再用真实 User 服务创建一个不同的合成键。对账业务、登录及审计写入，保存升级后备份。
+4. 分别将两份恢复点恢复到独立库，用相应版本 Host 查询两键并与 SQL 对账。登录验证前后分别记录数据库身份、用户、登录和审计，可区分备份带入的记录与验证过程中产生的记录。
+
+本次两代同库保留相同的 29 条迁移。源端和目标端均读回初始用户，目标新增用户仅由升级后恢复点带入。主仓提供固定输入补丁、双入口部署和备份恢复命令，以及可用普通克隆核对的脱敏回执。[实操复跑与证据](https://github.com/dusdong/du.aspnetboilerplate/blob/main/docs/maintenance/r5-site-runtime-replay.md)
+
+#### 公共构建参数与既有样例验收
+
 安装 .NET SDK `10.0.404`。先在新建的复跑目录执行以下命令，将 SDK 固定在该目录及其子目录，避免同机更新的 SDK 被自动选中。
 
 ```bash
@@ -71,13 +93,14 @@ export NUGET_PACKAGES="$cache/packages"
 export NUGET_HTTP_CACHE_PATH="$cache/http"
 export NUGET_PLUGINS_CACHE_PATH="$cache/plugins"
 export NUGET_SCRATCH="$cache/scratch"
-unset R5Sample
+unset R5Sample R5SampleNet9
 set --
-tfm=net8.0
-if [ "$sample_mode" = r5 ]; then
-  set -- -p:R5Sample=true
-  tfm=net10.0
-fi
+case "$sample_mode" in
+  original) tfm=net8.0 ;;
+  r5) set -- -p:R5Sample=true; tfm=net10.0 ;;
+  r5-net9) set -- -p:R5Sample=true -p:R5SampleNet9=true; tfm=net9.0 ;;
+  *) printf '未知构建模式：%s\n' "$sample_mode" >&2; exit 2 ;;
+esac
 test "$(dotnet --version)" = 10.0.404
 project="src/$entry/$entry.csproj"
 dotnet restore "$project" "$@" --configfile "$nuget_config" --no-http-cache

@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EfCoreVersion>8.0.0</EfCoreVersion>
+    <JwtBearerVersion>8.0.0</JwtBearerVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(R5Sample)' == 'true'">
+    <TargetFramework>net10.0</TargetFramework>
+    <EfCoreVersion>[10.0.15]</EfCoreVersion>
+    <JwtBearerVersion>[10.0.15]</JwtBearerVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(R5Sample)' == 'true' and '$(R5SampleNet9)' == 'true'">
+    <TargetFramework>net9.0</TargetFramework>
+    <EfCoreVersion>[9.0.18]</EfCoreVersion>
+    <JwtBearerVersion>[9.0.10]</JwtBearerVersion>
+  </PropertyGroup>
+</Project>

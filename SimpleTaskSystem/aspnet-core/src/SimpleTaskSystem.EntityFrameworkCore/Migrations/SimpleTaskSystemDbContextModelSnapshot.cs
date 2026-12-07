@@ -19,6 +19,8 @@ namespace SimpleTaskSystem.Migrations
             modelBuilder
 #if NET10_0_OR_GREATER
                 .HasAnnotation("ProductVersion", "10.0.15")
+#elif NET9_0
+                .HasAnnotation("ProductVersion", "9.0.18")
 #else
                 .HasAnnotation("ProductVersion", "8.0.1")
 #endif
@@ -160,7 +162,7 @@ namespace SimpleTaskSystem.Migrations
                         .HasColumnType("nvarchar(256)");
 
                     b.Property<string>("Parameters")
-#if NET10_0_OR_GREATER
+#if NET9_0_OR_GREATER
                         .HasMaxLength(4096)
                         .HasColumnType("nvarchar(max)");
 #else
@@ -428,7 +430,7 @@ namespace SimpleTaskSystem.Migrations
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("datetime2");
 
-#if NET10_0_OR_GREATER
+#if NET9_0_OR_GREATER
                     b.Property<string>("FailReason")
                         .HasMaxLength(1024)
                         .HasColumnType("nvarchar(1024)");
