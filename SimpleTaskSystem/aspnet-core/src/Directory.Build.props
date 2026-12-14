@@ -6,8 +6,8 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(R5Sample)' == 'true'">
     <TargetFramework>net10.0</TargetFramework>
-    <EfCoreVersion>[10.0.15]</EfCoreVersion>
-    <JwtBearerVersion>[10.0.15]</JwtBearerVersion>
+    <EfCoreVersion>[10.0.16]</EfCoreVersion>
+    <JwtBearerVersion>[10.0.16]</JwtBearerVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(R5Sample)' == 'true' and '$(R5SampleNet9)' == 'true'">
     <TargetFramework>net9.0</TargetFramework>

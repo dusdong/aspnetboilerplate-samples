@@ -15,12 +15,14 @@ import sys
 import tempfile
 import time
 
-from verify_packages import (BATCH_SHA, PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_SHA,
+HERE = Path(__file__).resolve().parent
+SAMPLE = HERE.parent
+sys.path.insert(0, str(SAMPLE.parents[1]))
+
+from verify_packages import (BATCH_SHA, EF_VERSION, PUBLIC_EVIDENCE, PUBLIC_EVIDENCE_SHA,
                              PUBLIC_MANIFEST, PUBLIC_MANIFEST_SHA, prepare_batch,
                              prepare_public, public_evidence_url, read_public_manifest, verify_graphs, verify_loaded)
 
-HERE = Path(__file__).resolve().parent
-SAMPLE = HERE.parent
 MIGRATOR = "MultipleDbContextEfCoreDemo.Migrator"
 PROBE = "Probe"
 SDK = "10.0.404"
@@ -48,6 +50,10 @@ def capture_inputs(run, capture):
         dest = run / "candidate-files" / path.relative_to(SAMPLE.parent)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
+    shared = run / "candidate-files/samples_validation"
+    shared.mkdir()
+    for name in ("__init__.py", "packages.py"):
+        shutil.copyfile(SAMPLE.parents[1] / "samples_validation" / name, shared / name)
     inputs = {str(path.relative_to(run / "candidate-files")): sha256(path.read_bytes()).hexdigest()
               for path in (run / "candidate-files").rglob("*") if path.is_file()}
     (run / "candidate-files-sha256.json").write_text(json.dumps(inputs, indent=2) + "\n")
@@ -55,7 +61,7 @@ def capture_inputs(run, capture):
 
 def verify_database(lines, migrations, kind, inserted):
     database_rows = [line.split("|")[1:] for line in lines if line.startswith("MIGRATION|")]
-    check(database_rows == [[item, "10.0.15"] for item in migrations],
+    check(database_rows == [[item, EF_VERSION] for item in migrations],
           f"{kind} 的迁移 ID 或版本与预期不符。")
     table, other = ("PERSONS", "COURSES") if kind == "Default" else ("COURSES", "PERSONS")
     own, marker = table[:-1], inserted[1] if inserted else None
@@ -290,7 +296,8 @@ def verify_tenant_roles(output, snapshots, database, marker):
             "ownUpdates": events["db07-own-updated"], "invisibleTargets": denied, "roleSql": sql}
 
 
-def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode):
+def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode, *, local_outputs=None):
+    local = local_outputs is not None
     name = "r5-dbcontext-target-" + suffix.lower().replace("_", "-")
     databases = {kind: f"R5DbTarget_{kind}_{suffix}" for kind in ("Default", "Second")}
     marker = "db07-" + suffix.replace("_", "") if mode == "db07" else "r5-target-" + suffix
@@ -299,9 +306,17 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
     env["DBCONTEXT_SAMPLE_MARKER"] = marker
     (run / "inputs.json").write_text(json.dumps(
         {"databases": databases, "marker": marker, "container": name, "image": IMAGE}, indent=2) + "\n")
+    password_input = '$(cat /run/secrets/sts-sa)' if local else '$MSSQL_SA_PASSWORD'
     sqlcmd = ["docker", "exec", "-i", name, "sh", "-c",
-              'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd '
+              f'SQLCMDPASSWORD="{password_input}" exec /opt/mssql-tools18/bin/sqlcmd '
               '-S localhost -U sa -C -b -h -1 -W -l 3 -d "$1"', "_"]
+
+    def loaded(label, entry):
+        if local:
+            verify_loaded(run, label, inventory[entry], shared_version="10.0.16")
+        else:
+            verify_loaded(run, label, inventory[entry])
+
     snapshot_sql = (HERE / "snapshot.sql").read_text()
     (run / "snapshot.sql").write_text(snapshot_sql)
 
@@ -315,9 +330,12 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
             snapshots[kind] = lines
         return snapshots
 
+    def entry_path(entry):
+        return local_outputs[entry] if local else artifacts / "bin" / entry / "release"
+
     def run_entry(label, entry, *args):
-        output = artifacts / "bin" / entry / "release"
-        observer = artifacts / "bin" / PROBE / "release" / f"{PROBE}.dll"
+        output = entry_path(entry)
+        observer = entry_path(PROBE) / f"{PROBE}.dll"
         local_env = {
             "DOTNET_STARTUP_HOOKS": str(observer),
             "DBCONTEXT_SAMPLE_ASSEMBLIES": str(run / f"{label}-assemblies.json"),
@@ -326,7 +344,8 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
         }
         return capture(label, [dotnet, f"{entry}.dll", *args], cwd=output, extra_env=local_env, expected=None)
 
-    migrations = SAMPLE / "src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/Migrations"
+    sample = run / "db05-migrator/MultipleDbContextEfCoreDemo/aspnet-core" if local else SAMPLE
+    migrations = sample / "src/MultipleDbContextEfCoreDemo.EntityFrameworkCore/Migrations"
     migration_ids = {}
     for kind, folder, count in (("Default", migrations, 29),
                                 ("Second", migrations / "MultipleDbContextEfCoreDemoSecondDb", 1)):
@@ -338,10 +357,16 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
 
     container_id = None
     try:
-        _, container_id = capture("container-run", ["docker", "run", "--detach", "--pull=never",
-            "--platform", "linux/amd64", "--name", name, "--publish", "127.0.0.1::1433",
-            "--env", "ACCEPT_EULA=Y", "--env", "MSSQL_SA_PASSWORD", IMAGE])
-        container_id = container_id.strip()
+        if local:
+            from samples_validation.servicing_sql import instance
+            from contextlib import ExitStack
+            stack = ExitStack()
+            stack.enter_context(instance(capture, IMAGE, name, "du.samples.db05", suffix, password))
+        else:
+            _, container_id = capture("container-run", ["docker", "run", "--detach", "--pull=never",
+                "--platform", "linux/amd64", "--name", name, "--publish", "127.0.0.1::1433",
+                "--env", "ACCEPT_EULA=Y", "--env", "MSSQL_SA_PASSWORD", IMAGE])
+            container_id = container_id.strip()
         for attempt in range(1, 31):
             code, _ = capture(f"ready-{attempt:02d}", [*sqlcmd, "master"], expected=None,
                               data="SET NOCOUNT ON; SELECT 1;\n", input_label="SELECT 1")
@@ -370,7 +395,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
         code, _ = run_entry("migrator-first", MIGRATOR, "-q")
         first = snapshot("first")
         check(code == 0, "Migrator 首跑失败。")
-        verify_loaded(run, "migrator-first", inventory[MIGRATOR])
+        loaded("migrator-first", MIGRATOR)
         for kind, rows in first.items():
             verify_database(rows, migration_ids[kind], kind, None)
 
@@ -453,7 +478,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
             read_audit("audit-before", marker)
             code, _ = run_entry("probe", PROBE, "audit-zh" if mode == "audit-zh" else "audit-parameters")
             check(code == 0, "审计参数 Probe 失败。")
-            verify_loaded(run, "probe", inventory[PROBE])
+            loaded("probe", PROBE)
             read_audit("audit-after", marker)
             verify = [sys.executable, "-B", str(HERE / "verify_audit_parameters.py"), database,
                       marker, str(run / "probe.log"), str(run / "audit-before.log")]
@@ -472,7 +497,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
             code, output = run_entry("probe", PROBE, "tenant-roles")
             final = snapshot("tenant-roles-final")
             check(code == 0, "DB-07 定向入口失败。")
-            verify_loaded(run, "probe", inventory[PROBE])
+            loaded("probe", PROBE)
             check(final["Second"] == first["Second"], "DB-07 第二库快照在角色操作后发生变化。")
             report = verify_tenant_roles(output, final, databases["Default"], marker)
             report["migrationCounts"] = {kind: len(ids) for kind, ids in migration_ids.items()}
@@ -482,7 +507,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
         code, output = run_entry("probe", PROBE)
         before = snapshot("before-rerun")
         check(code == 0, "定向入口失败。")
-        verify_loaded(run, "probe", inventory[PROBE])
+        loaded("probe", PROBE)
         business, scenarios = verify_scenarios(output, before, databases, marker)
         for kind, rows in before.items():
             verify_database(rows, migration_ids[kind], kind, business[kind])
@@ -494,7 +519,7 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
         code, _ = run_entry("migrator-rerun", MIGRATOR, "-q")
         after = snapshot("after-rerun")
         check(code == 0, "Migrator 重跑失败。")
-        verify_loaded(run, "migrator-rerun", inventory[MIGRATOR])
+        loaded("migrator-rerun", MIGRATOR)
         check(before == after, "同一对库的重跑前后 SQL 快照不同。")
         for kind, rows in after.items():
             verify_database(rows, migration_ids[kind], kind, business[kind])
@@ -503,6 +528,8 @@ def run_databases(run, env, capture, artifacts, dotnet, inventory, suffix, mode)
             "businessRows": business, "scenarios": scenarios, "sameSqlSnapshotsBeforeAndAfterRerun": True
         }, indent=2) + "\n")
     finally:
+        if local:
+            stack.close()
         if container_id:
             capture("container-remove", ["docker", "rm", "--force", container_id])
         _, residual = capture("container-status-after-cleanup", ["docker", "ps", "-a",
@@ -537,7 +564,7 @@ def prepare_packages(run, config, capture, batch, manifest):
     return packages
 
 
-def validate(run, work, dotnet, batch, manifest, mode):
+def validate(run, work, dotnet, batch, manifest, mode, servicing=None, expected_sha=None):
     env = dict(os.environ)
     for name in ("DOTNET_STARTUP_HOOKS", "DOTNET_HOST_TRACE", "DOTNET_HOST_TRACEFILE"):
         env.pop(name, None)
@@ -566,6 +593,23 @@ def validate(run, work, dotnet, batch, manifest, mode):
         check(expected is None or result.returncode == expected, f"{label} 退出 {result.returncode}。")
         return result.returncode, output
 
+    if servicing:
+        from samples_validation.servicing import build
+        from verify_packages import inspect_assemblies
+        inventory = {}
+        paths = set()
+        graphs = run / "graphs"
+        outputs = {}
+        for entry, role in ((MIGRATOR, "db05-migrator"), (PROBE, "db05-probe")):
+            publish, rows = build(run / role, servicing, expected_sha, role, dotnet)
+            outputs[entry] = publish
+            (graphs / entry).mkdir(parents=True)
+            inventory[entry] = rows
+            paths.update(asset["packagePath"] for row in rows.values() for asset in row["selectedAssets"].values())
+        inspect_assemblies(graphs, run, paths, inventory, capture, dotnet, outputs[PROBE])
+        return run_databases(run, env, capture, None, dotnet, inventory, run.name.removeprefix("run-"),
+                             mode, local_outputs=outputs)
+
     package_inputs = prepare_packages(run, config, capture, batch, manifest)
     for item in (config, global_json):
         shutil.copyfile(item, run / item.name)
@@ -591,12 +635,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--servicing", type=Path, help="显式本地预验清单，仅 db05")
+    parser.add_argument("--servicing-sha256", help="清单的独立 SHA-256")
     inputs.add_argument("--batch", type=Path, help="使用包含 manifest.json、candidates 和 carry 的本地冻结目录")
     inputs.add_argument("--manifest", type=Path, help="使用已下载的公开签后清单，仍校验其固定 SHA-256")
     parser.add_argument("--mode", choices=("db05", "db07", "audit", "audit-zh", "audit-rollback", "tenant-audit"), default="db05",
                         help="db05 验证双库仓储，db07 验证角色隔离，audit 与 audit-zh 分别验证 ASCII 和中文参数边界，audit-rollback 验证业务回滚与失败审计，tenant-audit 验证两租户审计归属")
     parser.add_argument("--dotnet", default="dotnet")
     args = parser.parse_args()
+    if bool(args.servicing) != bool(args.servicing_sha256) or (args.servicing and args.mode != "db05"):
+        parser.error("本地预验仅允许 db05，须同时提供本地清单和外部摘要。")
     if args.mode != "db05" and args.batch is not None:
         parser.error("角色隔离和审计验收使用公开包。")
     dotnet = shutil.which(args.dotnet)
@@ -610,7 +658,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="r5-dbcontext-target.") as temp:
             work = Path(temp).resolve()
             (run / "workpath").write_text(str(work) + "\n")
-            validate(run, work, dotnet, args.batch, args.manifest, args.mode)
+            validate(run, work, dotnet, args.batch, args.manifest, args.mode, args.servicing, args.servicing_sha256)
     except Exception as error:
         (run / "outcome.txt").write_text(f"failed: {error}\n")
         raise

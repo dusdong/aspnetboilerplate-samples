@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from lab import original, read, require, upgraded
+from lab import ARCHIVED_EF, CURRENT_EF, original, read, require, upgraded
 
 
 def file_records(snapshot, label):
@@ -38,8 +38,8 @@ def check_files(backup, source, target):
     require(not overlap, f"升级库与恢复库物理路径重合 {sorted(overlap)}")
 
 
-def plan(backup, source, target):
-    upgraded(backup, source)
+def plan(backup, source, target, *, ef_version=CURRENT_EF):
+    upgraded(backup, source, ef_version=ef_version)
     original(target)
     src, dst = source["database"][0], target["database"][0]
     require(dst["name"] == src["name"] + "_restore" and dst["guid"] != src["guid"]
@@ -88,9 +88,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["backup", "source", "target"]:
         parser.add_argument(name, type=Path)
+    parser.add_argument("--ef-version", choices=(ARCHIVED_EF, CURRENT_EF), default=ARCHIVED_EF,
+                        help="历史快照默认按 10.0.15 回放，新批须指定 10.0.16")
     args = parser.parse_args()
     try:
-        result = plan(read(args.backup), read(args.source), read(args.target))
+        result = plan(read(args.backup), read(args.source), read(args.target), ef_version=args.ef_version)
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
     print(json.dumps(result, indent=2, ensure_ascii=False))

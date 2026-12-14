@@ -39,7 +39,9 @@ Create & download your project from https://aspnetboilerplate.com/Templates
 
 ### R5 公开包入口
 
-在 SQL Server 样例库上使用 `R5Sample=true` 可选择 `net10.0`。Host 和 Migrator 沿各自的项目引用链启用同一模式。六个生产项目沿用现有程序集及类型。直接 Du 包使用精确范围 `[10.5.4]`，EF Core SQL Server、Design、Tools 和 JwtBearer 使用精确范围 `[10.0.15]`。前端沿用同一份 Angular 冻结锁和 production 构建。
+在 SQL Server 样例库上使用 `R5Sample=true` 可选择 `net10.0`。Host 和 Migrator 沿各自的项目引用链启用同一模式。六个生产项目沿用现有程序集及类型。直接 Du 包使用精确范围 `[10.5.4]`，EF Core SQL Server、Design、Tools 和 JwtBearer 使用精确范围 `[10.0.16]`。前端沿用同一份 Angular 冻结锁和 production 构建。
+
+历史快照按原值核验。离线命令 `reconcile.py` 和 `check_create_handoff.py` 不带版本参数时仍检查归档的 `10.0.15`。当前演练须传 `--ef-version 10.0.16`。已登记的迁移行及迁移源码保持原值，两批的新增行不能互相代用。用 `python3 -B -m unittest discover -s validation -p test_migration.py` 运行离线回归。
 
 在存量运行时的隔离迁移演练中，另设 `R5SampleNet9=true` 选择源端 `net9.0`。源端仍使用同一套公开 Du 包和 R5 数据库迁移 ID，EF Core SQL Server、Design 和 Tools 精确固定为 `[9.0.18]`，JwtBearer 精确固定为 `[9.0.10]`。源端启动需要 .NET 和 ASP.NET Core 9 共享运行时。在 SimpleTaskSystem 目录执行以下命令可单独构建源端的两个入口。普通 R5 和验收工具的默认调用沿用 .NET 10。
 
@@ -112,8 +114,8 @@ cd "src/$entry/bin/Release/$tfm"
 
 在独立 Angular 副本用 Node `22.22.0`、Yarn `1.22.22` 按[冻结锁](angular/README.md)安装并运行 `yarn build`。复用同次构建的 `dist/` 静态资产，在各场景的静态副本中配置 `assets/appconfig.production.json` 的前端与 Host 地址和续期开关。页面路由回退到 `index.html`。可核对浏览器实收主脚本和全局脚本的 SHA-256 是否与该次构建相同。
 
-1. **独立空库。** 迁移前确认库内无用户表。首次 R5 迁移应登记 29 条 `10.0.15` 记录，包含 `20261203100303_R5SqlServerModelAlignment`，并初始化种子和任务权限。关闭两端续期开关，登录后创建并指派任务、更新为已完成，检查全部、进行中和已完成筛选对应 `State=0/1/2`，对账任务 API、页面与 SQL。任务请求使用 Bearer，默认登录无 Identity 会话票据或续期请求。
-2. **原版同库接续。** 先由原版迁移及 Host 在另一专用库生成 28 条 `8.0.1` 历史和一条已完成任务。停写后记录数据库身份、迁移、账号和任务，做含校验和的完整备份，运行 `RESTORE VERIFYONLY ... WITH CHECKSUM` 核对介质并记录备份集与 SHA-256。对同一原库运行 R5 Migrator，确认原 28 条历史与原任务仍在，只追加 1 条 `10.0.15` 迁移。该迁移为登录尝试添加可空的 `FailReason`，并将审计列 `Parameters` 扩为 `nvarchar(max)`，模型上限为 4096。用新浏览器会话和原账号读回原任务，再新建一条带唯一标记的任务，记录它在升级后写入。
+1. **独立空库。** 迁移前确认库内无用户表。首次 R5 迁移应登记 29 条 `10.0.16` 记录，包含 `20261203100303_R5SqlServerModelAlignment`，并初始化种子和任务权限。关闭两端续期开关，登录后创建并指派任务、更新为已完成，检查全部、进行中和已完成筛选对应 `State=0/1/2`，对账任务 API、页面与 SQL。任务请求使用 Bearer，默认登录无 Identity 会话票据或续期请求。
+2. **原版同库接续。** 先由原版迁移及 Host 在另一专用库生成 28 条 `8.0.1` 历史和一条已完成任务。停写后记录数据库身份、迁移、账号和任务，做含校验和的完整备份，运行 `RESTORE VERIFYONLY ... WITH CHECKSUM` 核对介质并记录备份集与 SHA-256。对同一原库运行 R5 Migrator，确认原 28 条历史与原任务仍在，只追加 1 条 `10.0.16` 迁移。该迁移为登录尝试添加可空的 `FailReason`，并将审计列 `Parameters` 扩为 `nvarchar(max)`，模型上限为 4096。用新浏览器会话和原账号读回原任务，再新建一条带唯一标记的任务，记录它在升级后写入。
 3. **可选 Identity 续期。** 按[登录与续期](#登录与续期)在同站点 HTTPS 的两端开启功能，开新浏览器会话，以独立样例库和 12 秒时效等待访问令牌实际到期。切换一次任务筛选，确认原查询 401、单次续期 200/成功、同查询带新 Bearer 重试 200，并读回同账号任务、观察原订阅完成。检查票据保护和正常退出 204，退出后续期应返回 401。
 4. **恢复原版。** 读取备份逻辑文件名，将升级前备份用独立库名和两份独立 MDF/LDF 路径执行 `RESTORE DATABASE ... WITH MOVE ..., CHECKSUM, RECOVERY`。先核对库身份、原 28 条迁移、账号及原任务，确认无升级后标记。让原版 Host 指向恢复库，在新浏览器会话用原账号登录、读回原任务，再核对该次成功登录记录与仍为一条的任务数。保留升级库及写入清单，按业务记录对账和补录恢复点后的新增与变更。
 
@@ -136,8 +138,8 @@ python3 -B validation/audit.py "$work/release" "$work/audit"
 
 ```bash
 a="$work/restore"
-python3 -B validation/reconcile.py "$a/backup.json" "$a/source.json" "$a/before.json"
-python3 -B validation/reconcile.py "$a/backup.json" "$a/source-final.json" "$a/after.json"
+python3 -B validation/reconcile.py --ef-version 10.0.16 "$a/backup.json" "$a/source.json" "$a/before.json"
+python3 -B validation/reconcile.py --ef-version 10.0.16 "$a/backup.json" "$a/source-final.json" "$a/after.json"
 ```
 
 **B 的现场与重放。** `legacy-audit.json` 和 `retained-audit.json` 保存迁移前后的短任务审计原行。另一次短请求用于测量序列化开销。两笔正式创建分别使用不同标记，业务结果见 `http.json`、`final.json`，持久化前原文见 `server.jsonl`，独立 SQL 全文和字节数见 `audit-rows.json`。正常命令应报告两笔并退出 0。指定等长错文副本时，应指出超长记录标记和“审计全文差异”并退出 1。
@@ -165,9 +167,9 @@ python3 -E -S -B aspnetboilerplate-samples/SimpleTaskSystem/validation/check_que
 ```bash
 b="$work/interrupted"
 python3 -B validation/restore.py "$work/release" "$b" --interrupt-after-update
-python3 -B validation/reconcile.py "$b/backup.json" "$b/source.json" "$b/before.json"
-python3 -B validation/reconcile.py "$b/backup.json" "$b/source-resumed.json" "$b/target-resumed.json"
-python3 -B validation/reconcile.py "$b/backup.json" "$b/source-final.json" "$b/after.json"
+python3 -B validation/reconcile.py --ef-version 10.0.16 "$b/backup.json" "$b/source.json" "$b/before.json"
+python3 -B validation/reconcile.py --ef-version 10.0.16 "$b/backup.json" "$b/source-resumed.json" "$b/target-resumed.json"
+python3 -B validation/reconcile.py --ef-version 10.0.16 "$b/backup.json" "$b/source-final.json" "$b/after.json"
 ```
 
 三个输出分别对应 `plan-before.json`、`plan-resumed.json`、`plan-after.json`。按顺序核对待办数 2、1、0，`handoff.json` 中应有来自两个 Host 进程的一次 PUT 200 和一次 POST 200。
@@ -205,7 +207,7 @@ python3 -E -S -B aspnetboilerplate-samples/SimpleTaskSystem/validation/check_cre
 work=$(mktemp -d)
 bash validation/build.sh "$work/release"
 python3 -B validation/restore.py "$work/release" "$work/created" --interrupt-after-update --interrupt-after-create
-python3 -E -S -B validation/check_create_handoff.py receipt "$work/created"
+python3 -E -S -B validation/check_create_handoff.py receipt --ef-version 10.0.16 "$work/created"
 ```
 
 ### 登录与续期

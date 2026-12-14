@@ -14,7 +14,9 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 IMAGE = "mcr.microsoft.com/mssql/server@sha256:0ec7739e1c5ec2f57861facbe1f2b74f1d3e147c7c97edf91eeea920c5944d9c"
 SAMPLE = Path(__file__).resolve().parents[1]
-MIGRATION = {"MigrationId": "20261203100303_R5SqlServerModelAlignment", "ProductVersion": "10.0.15"}
+ARCHIVED_EF = "10.0.15"
+CURRENT_EF = "10.0.16"
+MIGRATION_ID = "20261203100303_R5SqlServerModelAlignment"
 TASK_ROWS = "SELECT Id,Description,State,AssignedUserId,CreationTime FROM AppTasks ORDER BY Id"
 
 
@@ -243,8 +245,10 @@ def original(snapshot):
     require(snapshot["column"] == [{"type": "nvarchar", "max_length": 2048}], "原版列定义不符")
 
 
-def upgraded(before, after):
+def upgraded(before, after, *, ef_version=CURRENT_EF):
     original(before)
     require(before["database"] == after["database"], "升级未使用同一库")
-    require(after["migrations"] == before["migrations"] + [MIGRATION], "升级迁移历史不符")
+    require(ef_version in (ARCHIVED_EF, CURRENT_EF), "未登记的 EF Core 版本")
+    appended = {"MigrationId": MIGRATION_ID, "ProductVersion": ef_version}
+    require(after["migrations"] == before["migrations"] + [appended], "升级迁移历史不符")
     require(after["column"] == [{"type": "nvarchar", "max_length": -1}], "升级列定义不符")

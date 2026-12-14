@@ -4,7 +4,9 @@ A sample project to show multiple Entity Framework Core DbContexts working toget
 
 ## R5 双库验收
 
-本样例通过 `-p:R5Sample=true` 选择 `net10.0`、R5 Webhook `10.5.4` 批次和 EF Core SQL Server `10.0.15`。两个 Core 直接依赖和 Migrator 的日志适配器使用精确版本 `[10.5.4]`。默认入口沿用 `net8.0`、ABP `9.3.0` 和 EF Core SQL Server `8.0.7`。运行连接字符串名为 `Default` 和 `Second`。R5 普通仓储按 DbContext 选择数据库，`Person` 进入 `Default`，`Course` 进入 `Second`。
+本样例通过 `-p:R5Sample=true` 选择 `net10.0`、R5 Webhook `10.5.4` 批次和 EF Core SQL Server `10.0.16`。两个 Core 直接依赖和 Migrator 的日志适配器使用精确版本 `[10.5.4]`。默认入口沿用 `net8.0`、ABP `9.3.0` 和 EF Core SQL Server `8.0.7`。运行连接字符串名为 `Default` 和 `Second`。R5 普通仓储按 DbContext 选择数据库，`Person` 进入 `Default`，`Course` 进入 `Second`。
+
+R5 的 SqlServer、Design、Tools 精确锁为 `[10.0.16]`。SqlServer 传递要求 Microsoft.Data.SqlClient 至少为 `6.1.8`，核验该版本。空库新写的迁移版本为 `10.0.16`。旧记录保持原值。复跑原 `10.0.15` 验收时使用 Samples 提交 `19de4d9f0c2caaeb69af31a52fe3633d37750c15` 的工程和验证器。原签后清单、`--batch` 的框架身份及共享运行时检查保持不变。
 
 在本目录运行以下命令。准备 Python 3.9+、curl、.NET SDK `10.0.404`、`Microsoft.NETCore.App 10.0.15` 和 `Microsoft.AspNetCore.App 10.0.15`。自动验收使用支持 Linux AMD64 的 Docker 及本机预置的 SQL Server 镜像 `mcr.microsoft.com/mssql/server@sha256:0ec7739e1c5ec2f57861facbe1f2b74f1d3e147c7c97edf91eeea920c5944d9c`。
 

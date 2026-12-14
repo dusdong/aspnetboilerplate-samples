@@ -3,16 +3,17 @@ import argparse
 import json
 from pathlib import Path
 
-from lab import read, require
+from lab import ARCHIVED_EF, CURRENT_EF, read, require
 from reconcile import plan
 from restore import api_matches, resume_tasks
 
 
-def branch(root):
+def branch(root, *, ef_version=ARCHIVED_EF):
     backup = read(root / "backup.json")
     results = []
     for src, dst, count in [("source-final", "after", 0), ("source-resumed", "target-resumed", 1)]:
-        report = plan(backup, read(root / (src + ".json")), read(root / (dst + ".json")))
+        report = plan(backup, read(root / (src + ".json")), read(root / (dst + ".json")),
+                      ef_version=ef_version)
         writes = []
         resume_tasks(report, lambda task_id: writes.append(["PUT", task_id]),
                      lambda marker, owner: writes.append(["POST", marker, owner]))
@@ -23,7 +24,7 @@ def branch(root):
     return results
 
 
-def verify(root):
+def verify(root, *, ef_version=ARCHIVED_EF):
     def load(name):
         return read(root / (name + ".json"))
 
@@ -43,7 +44,7 @@ def verify(root):
     ]:
         left, right = load(src), load(dst)
         require(left["tasks"] == source["tasks"] and right["database"][0]["name"] == target, "停写或恢复库不符")
-        report = plan(backup, left, right)
+        report = plan(backup, left, right, ef_version=ef_version)
         require(report == load(name) and report["pending"] == count, name + " 接续清单不符")
         plans.append(report)
     old, new = plans[-1]["items"]
@@ -101,9 +102,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["branch", "receipt"])
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--ef-version", choices=(ARCHIVED_EF, CURRENT_EF), default=ARCHIVED_EF,
+                        help="历史快照默认按 10.0.15 回放，新批须指定 10.0.16")
     args = parser.parse_args()
     try:
-        result = (branch if args.mode == "branch" else verify)(args.directory)
+        result = (branch if args.mode == "branch" else verify)(args.directory, ef_version=args.ef_version)
         print(json.dumps(result, indent=2, ensure_ascii=False))
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"{exc}\n")
