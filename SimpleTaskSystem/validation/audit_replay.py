@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from lab import read, require, upgraded
+from lab import ARCHIVED_EF, CURRENT_EF, read, require, upgraded
 
 SERVICE = "SimpleTaskSystem.Tasks.TaskAppService"
 
@@ -49,9 +49,9 @@ def task_receipts(http, database, run, owner_id):
     return descriptions, query["result"]["tasks"]
 
 
-def replay(folder, sql_rows):
+def replay(folder, sql_rows, *, ef_version=ARCHIVED_EF):
     before, migrated, final = [read(folder / (key + ".json")) for key in ("legacy", "upgraded", "final")]
-    upgraded(before, migrated)
+    upgraded(before, migrated, ef_version=ef_version)
     legacy = read(folder / "legacy-audit.json")
     require(len(legacy) == 1 and legacy == read(folder / "retained-audit.json"), "迁移前后审计原行不同")
     run = final["database"][0]["name"].removeprefix("STS_")
@@ -100,9 +100,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--sql", type=Path, help="指定独立 SQL 读数副本")
+    parser.add_argument("--ef-version", choices=(ARCHIVED_EF, CURRENT_EF), default=ARCHIVED_EF,
+                        help="默认核对历史归档，当前采集需显式指定 EF Core 版本")
     args = parser.parse_args()
     try:
-        print(json.dumps(replay(args.folder, read(args.sql or args.folder / "audit-rows.json")),
-                         indent=2, ensure_ascii=False))
+        rows = read(args.sql or args.folder / "audit-rows.json")
+        print(json.dumps(replay(args.folder, rows, ef_version=args.ef_version), indent=2, ensure_ascii=False))
     except (ValueError, KeyError, IndexError) as exc:
         sys.exit(str(exc))

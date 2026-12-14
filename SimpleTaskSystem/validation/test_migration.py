@@ -1,7 +1,10 @@
 """固定来源版本，升级只允许追加本次迁移。"""
 from copy import deepcopy
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+from audit_replay import replay
 from lab import upgraded
 
 
@@ -26,6 +29,17 @@ class MigrationTests(unittest.TestCase):
         upgraded(self.before, self.after, ef_version="10.0.15")
         with self.assertRaisesRegex(ValueError, "升级迁移历史"):
             upgraded(self.before, self.after)
+
+    def test_audit_replay_rejects_current_receipts_by_default(self):
+        with patch("audit_replay.read", side_effect=[self.before, self.after, self.after]):
+            with self.assertRaisesRegex(ValueError, "升级迁移历史"):
+                replay(Path("."), [])
+
+    def test_current_audit_rejects_archived_receipts(self):
+        self.after["migrations"][-1]["ProductVersion"] = "10.0.15"
+        with patch("audit_replay.read", side_effect=[self.before, self.after, self.after]):
+            with self.assertRaisesRegex(ValueError, "升级迁移历史"):
+                replay(Path("."), [], ef_version="10.0.16")
 
     def test_old_row_cannot_be_rewritten(self):
         self.after["migrations"][0]["ProductVersion"] = "10.0.16"

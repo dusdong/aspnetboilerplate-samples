@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 from audit_replay import SERVICE, replay, units
-from lab import Lab, original, read, require, upgraded, write
+from lab import CURRENT_EF, Lab, original, read, require, upgraded, write
 
 
 def audit_rows(lab, marker, all_columns=False):
@@ -30,7 +30,7 @@ def collect(lab):
     migrated = lab.snapshot(lab.db, "upgraded")
     retained = audit_rows(lab, short, True)
     write(lab.out / "retained-audit.json", retained)
-    upgraded(before, migrated)
+    upgraded(before, migrated, ef_version=CURRENT_EF)
     require(legacy == retained, "迁移改变审计原行")
     markers = [f"{lab.run}-{n}" for n in (4096, 4097)]
     with lab.host("observed", lab.db):
@@ -52,13 +52,14 @@ def collect(lab):
     rows = [r for marker in markers for r in audit_rows(lab, marker)]
     write(lab.out / "audit-rows.json", rows)
     write(lab.out / "http.json", lab.http)
-    write(lab.out / "report.json", replay(lab.out, rows))
+    write(lab.out / "report.json", replay(lab.out, rows, ef_version=CURRENT_EF))
 
 
 def check_copies(out):
     rows = read(out / "audit-rows.json")
     live = read(out / "report.json")
-    script = [sys.executable, "-B", str(Path(__file__).with_name("audit_replay.py")), str(out)]
+    script = [sys.executable, "-B", str(Path(__file__).with_name("audit_replay.py")), str(out),
+              "--ef-version", CURRENT_EF]
     normal = subprocess.run(script, capture_output=True, text=True)
     require(normal.returncode == 0 and json.loads(normal.stdout) == live, "现场与离线报告不符")
     long_marker = live[1]["marker"]

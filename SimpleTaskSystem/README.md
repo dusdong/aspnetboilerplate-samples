@@ -142,12 +142,12 @@ python3 -B validation/reconcile.py --ef-version 10.0.16 "$a/backup.json" "$a/sou
 python3 -B validation/reconcile.py --ef-version 10.0.16 "$a/backup.json" "$a/source-final.json" "$a/after.json"
 ```
 
-**B 的现场与重放。** `legacy-audit.json` 和 `retained-audit.json` 保存迁移前后的短任务审计原行。另一次短请求用于测量序列化开销。两笔正式创建分别使用不同标记，业务结果见 `http.json`、`final.json`，持久化前原文见 `server.jsonl`，独立 SQL 全文和字节数见 `audit-rows.json`。正常命令应报告两笔并退出 0。指定等长错文副本时，应指出超长记录标记和“审计全文差异”并退出 1。
+**B 的现场与重放。** 离线重放默认核对 EF Core 10.0.15 历史归档，当前采集按下例显式指定 10.0.16。 `legacy-audit.json` 和 `retained-audit.json` 保存迁移前后的短任务审计原行。另一次短请求用于测量序列化开销。两笔正式创建分别使用不同标记，业务结果见 `http.json`、`final.json`，持久化前原文见 `server.jsonl`，独立 SQL 全文和字节数见 `audit-rows.json`。正常命令应报告两笔并退出 0。指定等长错文副本时，应指出超长记录标记和“审计全文差异”并退出 1。
 
 ```bash
 b="$work/audit"
-python3 -B validation/audit_replay.py "$b"
-python3 -B validation/audit_replay.py "$b" --sql "$b/wrong-text.json"
+python3 -B validation/audit_replay.py --ef-version 10.0.16 "$b"
+python3 -B validation/audit_replay.py --ef-version 10.0.16 "$b" --sql "$b/wrong-text.json"
 ```
 
 ### 升级审计的查询回执与中断补录
